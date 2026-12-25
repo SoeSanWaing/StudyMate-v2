@@ -1,0 +1,18 @@
+[
+  {
+    "_comment": "PLACEHOLDER 1 — replace with a RELEVANT question your sources clearly answer. expected='answer'. Optional expected_page checks the cited page.",
+    "question": "PLACEHOLDER: a question fully answered by your material",
+    "expected": "answer",
+    "expected_page": null
+  },
+  {
+    "_comment": "PLACEHOLDER 2 — replace with a PARTIALLY covered question (sources answer part of it). expected='partial'.",
+    "question": "PLACEHOLDER: a question only partly covered by your material",
+    "expected": "partial"
+  },
+  {
+    "_comment": "PLACEHOLDER 3 — replace with an IRRELEVANT question your sources do NOT cover. expected='not_covered' (must show no sources).",
+    "question": "PLACEHOLDER: a question your material does not cover at all",
+    "expected": "not_covered"
+  }
+]

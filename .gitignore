@@ -1,0 +1,27 @@
+# Environment & secrets
+.env
+.streamlit/secrets.toml
+
+# Virtual environment
+.venv/
+venv/
+
+# Python cache & tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local data, uploads & legacy vector store (keep private / out of git)
+uploads/
+chroma_store/
+data/
+docs/
+
+# Local dev / scratch files
+HANDOFF.md
+_runtests.cmd
+test.py
+
+# OS files
+.DS_Store
+Thumbs.db

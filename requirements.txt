@@ -1,0 +1,35 @@
+# StudyMate — multimodal RAG study assistant (Python 3.11/3.12)
+
+# LLM + embeddings + vision via NVIDIA NIM (OpenAI-compatible cloud endpoint)
+openai>=1.0
+
+# RAG vector store: hosted Pinecone document index (integrated embedding).
+# Chroma was removed in Stage 3 — Pinecone is the only vector backend.
+pinecone>=10.1
+pypdf>=4.0
+
+# PDF page rendering for source preview + clickable-citation viewer (Stage 4).
+# Optional at runtime: preview.py degrades gracefully if it's missing.
+pymupdf>=1.24
+
+# Orchestration (LangGraph router)
+langgraph>=0.2
+langchain-core>=0.2
+
+# Images (handwritten notes)
+pillow>=10.0
+
+# Dashboard + OIDC login (st.login needs the [auth] extra / Authlib)
+streamlit[auth]>=1.42
+
+# Accounts + storage (Supabase) are accessed over HTTP with requests below —
+# no extra SDK needed. Env + HTTP:
+python-dotenv>=1.0
+requests>=2.31
+
+# Timezone data (for SGT/Pacific display; zoneinfo uses this on non-Linux)
+tzdata>=2024.1
+
+# Tests
+pytest>=7.4
+pytest-mock>=3.11
