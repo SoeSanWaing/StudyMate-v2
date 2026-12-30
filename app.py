@@ -514,6 +514,35 @@ def _scope_topics(selected_ids: list, all_ids: list) -> list:
     ids = selected_ids if selected_ids else list(all_ids)
     return topics_cache.topics_for(ids)
 
+def _ensure_topics_for_scope(ids: list) -> list:
+    """Return cached topics for `ids`; if empty (e.g., after a cloud restart),
+    download the PDF bytes from Supabase once and extract + cache them."""
+    topics = topics_cache.topics_for(ids)
+    if topics or not ids:
+        return topics
+
+    for sid in ids[:2]:  # check up to 2 docs so initial load stays fast
+        try:
+            pdf_bytes = _source_pdf_bytes(OWNER_ID, sid)
+            if not pdf_bytes:
+                continue
+            tmp_path = os.path.join(_ROOT, "uploads", f"_tmp_{sid}.pdf")
+            os.makedirs(os.path.dirname(tmp_path), exist_ok=True)
+            with open(tmp_path, "wb") as f:
+                f.write(pdf_bytes)
+            try:
+                pages = load_pdf(tmp_path)
+            finally:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            _cache_topics_once(sid, pages)
+        except Exception:
+            pass
+
+    return topics_cache.topics_for(ids)
+
 
 @st.dialog("Source page")
 def _notes_citation_dialog():
@@ -1026,8 +1055,8 @@ with col_chat:
             unsafe_allow_html=True,
         )
         _all_ids = [s["id"] for s in _sources()]
-        _chip_topics = _scope_topics(
-            st.session_state.get("scope_sources", []), _all_ids)
+        _target_ids = st.session_state.get("scope_sources", []) or _all_ids
+        _chip_topics = _ensure_topics_for_scope(_target_ids)
         _chips = suggest_prompts(_chip_topics, limit=4)
         if _chips:
             st.caption("Try one of these:")
