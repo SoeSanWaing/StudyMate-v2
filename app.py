@@ -1321,6 +1321,7 @@ if col_tools is not None:
                                     data_bytes, _notes._TRANSCRIBE_PROMPT,
                                     on_status=lambda m: sstat.update(label=m))
                                 if (_gtxt or "").strip():
+                                    _gtxt = _notes._clean_latex_symbols(_gtxt)
                                     from vision.notes import transcription_confidence
                                     _lv, _rs = transcription_confidence(_gtxt)
                                     res = {

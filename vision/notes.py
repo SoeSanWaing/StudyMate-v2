@@ -48,7 +48,9 @@ _TRANSCRIBE_PROMPT = (
     "Transcribe the handwriting in this image EXACTLY as written. "
     "Keep the original line breaks. Do NOT correct, explain or add anything. "
     "For any word you cannot read, write [?] in its place. "
-    "Output ONLY the transcription."
+    "Output ONLY the transcription. "
+    "Never use LaTeX math notation (such as $\\rightarrow$, $\\neq$, $\\downarrow$, or $...$). "
+    "Use plain Unicode symbols instead: →, ≠, ↓, ↑, ≤, ≥, and plain text."
 )
 
 
@@ -205,6 +207,32 @@ def _vision_transcribe(client, prompt, image_bytes, *, mime="image/jpeg",
     raise VisionOutage(str(last_exc) if last_exc else "vision unavailable")
 
 
+_LATEX_MAP = {
+    r"\\rightarrow": "→",
+    r"\\to": "→",
+    r"\\leftarrow": "←",
+    r"\\downarrow": "↓",
+    r"\\uparrow": "↑",
+    r"\\neq": "≠",
+    r"\\leq": "≤",
+    r"\\geq": "≥",
+}
+
+
+def _clean_latex_symbols(text: str) -> str:
+    """Replace inline LaTeX arrows/symbols with readable Unicode."""
+    def _repl(match: re.Match) -> str:
+        inner = match.group(1).strip()
+        for pat, uni in _LATEX_MAP.items():
+            inner = re.sub(pat, uni, inner)
+        return inner
+
+    text = re.sub(r"\$([^$]+)\$", _repl, text)
+    for pat, uni in _LATEX_MAP.items():
+        text = re.sub(pat, uni, text)
+    return text
+
+
 def transcribe_notes(image_bytes: bytes, *, client=None, temperature: float = 0.0,
                      shift: int = 0, on_status=None,
                      gemini_consent: bool = False) -> dict:
@@ -254,6 +282,7 @@ def transcribe_notes(image_bytes: bytes, *, client=None, temperature: float = 0.
                     elapsed_g = time.monotonic() - t0
                     logger.info("vision attempt: provider=Gemini elapsed=%.1fs result=ok", elapsed_g)
                     if text_g:
+                        text_g = _clean_latex_symbols(text_g)
                         level, reason = transcription_confidence(text_g)
                         return {"text": text_g, "used_fallback": False,
                                 "confidence": level, "confidence_reason": reason,
@@ -284,6 +313,7 @@ def transcribe_notes(image_bytes: bytes, *, client=None, temperature: float = 0.
                 "strips": len(strips)}
 
     text = join_transcripts(parts)
+    text = _clean_latex_symbols(text)
     level, reason = transcription_confidence(text)
     return {"text": text, "used_fallback": not text,
             "confidence": level, "confidence_reason": reason,
