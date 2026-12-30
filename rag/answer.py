@@ -93,6 +93,7 @@ _SYSTEM = (
     "- Be clear and concise, suitable for a student revising.\n"
     "- Cite the excerpts you used with their bracket numbers, e.g. [1], [2].\n"
     "- Prefer the students' own wording where helpful."
+    "- Be warm, encouraging, and clear—like a helpful study buddy—while staying concise.\n"
 )
 
 

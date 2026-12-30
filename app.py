@@ -331,7 +331,7 @@ router = make_router(
     sources_getter=lambda: st.session_state.get("scope_sources") or None,
     owner_getter=lambda: OWNER_ID,
     notebook_getter=lambda: st.session_state.get("active_nb"),
-    history_getter=lambda: st.session_state.get("chat", []),
+    history_getter=lambda: st.session_state.get("chat", [])[:-1],
 )
 
 
@@ -573,6 +573,33 @@ with st.sidebar:
         st.session_state.pop("view_citation", None)
         st.session_state.notes_dialog_cit = None
         st.rerun()
+
+    # -- Chat History viewer (reload saved chats from Supabase) ------------
+    with st.expander("🕘 Chat History", expanded=False):
+        _saved_msgs = _load_chat_history(NOTEBOOK_ID)
+        if not _saved_msgs:
+            st.caption("No saved chats in this notebook yet.")
+        else:
+            if st.button("Load full notebook chat", key="load_full_chat",
+                         use_container_width=True):
+                st.session_state.chat = _saved_msgs
+                st.session_state.pop("view_citation", None)
+                st.rerun()
+            st.divider()
+            _user_turns = [
+                (i, m) for i, m in enumerate(_saved_msgs)
+                if m.get("role") == "user"
+            ]
+            with st.container(height=260):
+                for _idx, _msg in reversed(_user_turns[-30:]):
+                    _label = (_msg.get("content") or "Untitled").strip()
+                    _short = _label if len(_label) <= 30 else _label[:30] + "…"
+                    if st.button(f"💬 {_short}", key=f"hist_{_idx}",
+                                 use_container_width=True):
+                        st.session_state.chat = _saved_msgs[_idx : _idx + 2]
+                        st.session_state.pop("view_citation", None)
+                        st.rerun()
+   
 
     # Download + Clear chat actions (scoped to current notebook).
     _chat_msgs = st.session_state.get("chat", [])
@@ -935,7 +962,30 @@ def process_prompt(prompt: str) -> None:
     Rendering happens afterwards from session state inside the scroll panel,
     so nothing is drawn twice and the page height stays fixed.
     """
+    _GREETING_RE = re.compile(
+    r"^\s*(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening)|thanks|thank\s+you|thx)[!.,?\s]*$",
+    re.IGNORECASE,
+)
+
+def process_prompt(prompt: str) -> None:
+    """Run one turn and append the user + assistant messages to state."""
+    _GREETING_RE = re.compile(
+    r"^\s*(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening)|thanks|thank\s+you|thx)[!.,?\s]*$",
+    re.IGNORECASE,
+    )
     _append("user", prompt)
+    if _GREETING_RE.match(prompt):
+        low = prompt.strip().lower()
+        if low.startswith(("thank", "thx")):
+            reply = "You're welcome! Let me know if you want to explore anything else in your notes or try a quick quiz."
+        else:
+            reply = (
+                "Hey there! 👋 I'm StudyMate, ready to help you revise. "
+                "Ask me anything about your uploaded notes, or try **\"summarize …\"**, "
+                "**\"quiz me on …\"**, or **\"translate …\"**."
+            )
+        _append("assistant", reply)
+        return
     try:
         with st.spinner("Searching your sources…"):
             out = router.run(prompt)
