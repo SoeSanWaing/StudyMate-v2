@@ -343,6 +343,41 @@ class MemoryStore:
             return None
         return self.files.get(path)
 
+    def rename_thread(self, owner_id: str, notebook_id: str,
+                      thread_id: str, title: str) -> bool:
+        """Set a custom title on all messages belonging to a chat thread."""
+        clean = (title or "").strip()
+        if not clean:
+            return False
+        updated = False
+        for m in self.messages:
+            if (m["owner_id"] == owner_id
+                    and m["notebook_id"] == notebook_id
+                    and (m.get("thread_id") or "legacy") == thread_id):
+                m["thread_title"] = clean
+                updated = True
+        return updated
+
+    def list_threads(self, owner_id: str, notebook_id: str) -> List[dict]:
+        """Return one summary dict per chat thread in a notebook."""
+        rows = self.list_messages(owner_id, notebook_id)
+        threads: dict = {}
+        for m in rows:
+            tid = m.get("thread_id") or "legacy"
+            custom = (m.get("thread_title") or "").strip()
+            if tid not in threads:
+                title = custom or (m.get("content") or "Untitled chat").strip()
+                if not custom and m.get("role") != "user":
+                    title = "Previous chat" if tid == "legacy" else "New chat"
+                threads[tid] = {"thread_id": tid, "title": title, "count": 0, "has_custom": bool(custom)}
+            elif custom and not threads[tid]["has_custom"]:
+                threads[tid]["title"] = custom
+                threads[tid]["has_custom"] = True
+            elif not threads[tid]["has_custom"] and threads[tid]["title"] in ("New chat", "Previous chat") and m.get("role") == "user":
+                threads[tid]["title"] = (m.get("content") or "Untitled chat").strip()
+            threads[tid]["count"] += 1
+        return list(reversed(list(threads.values())))
+
 
 # ===========================================================================
 # Supabase-backed store (HTTP via requests; no extra dependency).
@@ -644,6 +679,40 @@ class SupabaseStore:
             logger.warning("storage get failed for %s: %s", path, e)
         return None
 
+    def rename_thread(self, owner_id: str, notebook_id: str,
+                      thread_id: str, title: str) -> bool:
+        """Set a custom title on all messages belonging to a chat thread."""
+        clean = (title or "").strip()
+        if not clean:
+            return False
+        self._update(
+            "messages",
+            owner_id,
+            {"notebook_id": notebook_id, "thread_id": thread_id},
+            {"thread_title": clean},
+        )
+        return True
+
+    def list_threads(self, owner_id: str, notebook_id: str) -> List[dict]:
+        """Return one summary dict per chat thread in a notebook."""
+        rows = self.list_messages(owner_id, notebook_id)
+        threads: dict = {}
+        for m in rows:
+            tid = m.get("thread_id") or "legacy"
+            custom = (m.get("thread_title") or "").strip()
+            if tid not in threads:
+                title = custom or (m.get("content") or "Untitled chat").strip()
+                if not custom and m.get("role") != "user":
+                    title = "Previous chat" if tid == "legacy" else "New chat"
+                threads[tid] = {"thread_id": tid, "title": title, "count": 0, "has_custom": bool(custom)}
+            elif custom and not threads[tid]["has_custom"]:
+                threads[tid]["title"] = custom
+                threads[tid]["has_custom"] = True
+            elif not threads[tid]["has_custom"] and threads[tid]["title"] in ("New chat", "Previous chat") and m.get("role") == "user":
+                threads[tid]["title"] = (m.get("content") or "Untitled chat").strip()
+            threads[tid]["count"] += 1
+        return list(reversed(list(threads.values())))
+
 
 def make_data_store(vector_deleter: Optional[VectorDeleter] = None):
     """Return SupabaseStore when configured, else an in-memory fallback."""
@@ -652,3 +721,4 @@ def make_data_store(vector_deleter: Optional[VectorDeleter] = None):
         return sb
     logger.info("Supabase not configured; using in-memory data store.")
     return MemoryStore(vector_deleter=vector_deleter)
+

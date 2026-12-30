@@ -613,6 +613,7 @@ with st.sidebar:
         st.rerun()
 
     # -- Chat History viewer (one entry per chat thread) -------------------
+    # -- Chat History viewer (one entry per chat thread) -------------------
     with st.expander("🕘 Chat History", expanded=False):
         try:
             _threads = data.list_threads(OWNER_ID, NOTEBOOK_ID) if NOTEBOOK_ID else []
@@ -637,6 +638,27 @@ with st.sidebar:
                         st.session_state.pop("view_citation", None)
                         st.session_state.notes_dialog_cit = None
                         st.rerun()
+
+            _cur_tid = st.session_state.get("active_thread")
+            _cur_thread = next((x for x in _threads if x["thread_id"] == _cur_tid), None)
+            if _cur_thread:
+                with st.form(f"rename_thread_form_{_cur_tid}", clear_on_submit=True):
+                    _new_title = st.text_input(
+                        "Rename current chat",
+                        value="",
+                        placeholder="New chat title…",
+                        label_visibility="collapsed",
+                    )
+                    if st.form_submit_button("Rename current chat", use_container_width=True):
+                        if _new_title.strip():
+                            try:
+                                data.rename_thread(OWNER_ID, NOTEBOOK_ID, _cur_tid, _new_title.strip())
+                                st.toast("Chat renamed", icon="✏️")
+                                st.rerun()
+                            except Exception as e:
+                                st.error(f"Could not rename chat: {getattr(e, 'user_message', 'try again')}")
+                        else:
+                            st.error("Enter a title first.")
 
     # -- Language setting --------------------------------------------------
     _LANG_OPTIONS = [
