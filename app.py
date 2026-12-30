@@ -1,11 +1,11 @@
 """StudyMate — AI Lecture Assistant (premium redesign, Streamlit).
 
 A unified learning workspace:
-- LEFT sidebar  : branding, New Chat, source library (select + status), upload.
+- LEFT sidebar  : branding, New Chat, Chat History, Language, source library, upload.
 - CENTER        : the AI study assistant — welcome screen with suggested
                   prompts, a clean conversation, and Perplexity-style citations
                   that show ONLY the sources the answer actually used.
-- RIGHT panel   : collapsible study tools (Summary, Quiz, 中文, Notes Checker).
+- RIGHT panel   : collapsible study tools (Summary, Quiz, Translate, Notes Checker).
 
 All backend logic is preserved: NVIDIA NIM via nvidia_client, Chroma retrieval,
 the LangGraph router, and every study tool. This file is presentation only.
@@ -21,6 +21,9 @@ import logging
 import os
 import re
 import sys
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import streamlit as st
 logger = logging.getLogger(__name__)
@@ -59,6 +62,8 @@ def format_sgt(iso_str: str) -> str:
     except Exception:
         # Last resort: strip the T and use first 16 chars
         return (iso_str or "").replace("T", " ")[:16] + " UTC"
+
+
 from ingest.topics import LocalTopicsCache
 from modes import friendly_error
 from nvidia_client import NvidiaClient
@@ -282,12 +287,12 @@ def _ensure_notebook():
     return nb["id"]
 
 
-def _load_chat_history(notebook_id):
-    """Load a notebook's saved chat into session (N4). [] if none/unavailable."""
+def _load_chat_history(notebook_id, thread_id=None):
+    """Load a notebook/thread's saved chat into session. [] if none/unavailable."""
     if not notebook_id:
         return []
     try:
-        rows = data.list_messages(OWNER_ID, notebook_id)
+        rows = data.list_messages(OWNER_ID, notebook_id, thread_id=thread_id)
     except Exception:
         return []
     return [{"role": m.get("role", "assistant"),
@@ -297,6 +302,7 @@ def _load_chat_history(notebook_id):
 
 
 st.session_state.setdefault("chat", [])            # [{role, content, citations}]
+st.session_state.setdefault("active_thread", str(uuid.uuid4()))
 st.session_state.setdefault("last_answer", "")
 st.session_state.setdefault("quiz_questions", [])
 st.session_state.setdefault("show_tools", True)
@@ -304,6 +310,7 @@ st.session_state.setdefault("pending_prompt", None)
 st.session_state.setdefault("confirm_delete", None)
 st.session_state.setdefault("scope_sources", [])
 st.session_state.setdefault("notes_dialog_cit", None)
+st.session_state.setdefault("language", "English")
 
 # Active notebook: the one selected in session, else the user's first existing
 # notebook, else None until the first upload lazily creates one.
@@ -313,7 +320,8 @@ NOTEBOOK_ID = st.session_state.active_nb
 
 # Per-notebook chat history (N4): load once per notebook switch.
 if st.session_state.get("_loaded_nb") != NOTEBOOK_ID:
-    st.session_state.chat = _load_chat_history(NOTEBOOK_ID)
+    st.session_state.active_thread = str(uuid.uuid4())
+    st.session_state.chat = []
     st.session_state.last_answer = ""
     st.session_state.scope_sources = []
     st.session_state.pop("view_citation", None)
@@ -514,6 +522,7 @@ def _scope_topics(selected_ids: list, all_ids: list) -> list:
     ids = selected_ids if selected_ids else list(all_ids)
     return topics_cache.topics_for(ids)
 
+
 def _ensure_topics_for_scope(ids: list) -> list:
     """Return cached topics for `ids`; if empty (e.g., after a cloud restart),
     download the PDF bytes from Supabase once and extract + cache them."""
@@ -596,39 +605,54 @@ with st.sidebar:
     st.write("")
 
     if st.button("✦  New chat", use_container_width=True, type="primary"):
-        # Clear the on-screen conversation (saved history stays in Supabase).
+        st.session_state.active_thread = str(uuid.uuid4())
         st.session_state.chat = []
         st.session_state.last_answer = ""
         st.session_state.pop("view_citation", None)
         st.session_state.notes_dialog_cit = None
         st.rerun()
 
-    # -- Chat History viewer (reload saved chats from Supabase) ------------
+    # -- Chat History viewer (one entry per chat thread) -------------------
     with st.expander("🕘 Chat History", expanded=False):
-        _saved_msgs = _load_chat_history(NOTEBOOK_ID)
-        if not _saved_msgs:
+        try:
+            _threads = data.list_threads(OWNER_ID, NOTEBOOK_ID) if NOTEBOOK_ID else []
+        except Exception:
+            _threads = []
+        if not _threads:
             st.caption("No saved chats in this notebook yet.")
         else:
-            if st.button("Load full notebook chat", key="load_full_chat",
-                         use_container_width=True):
-                st.session_state.chat = _saved_msgs
-                st.session_state.pop("view_citation", None)
-                st.rerun()
-            st.divider()
-            _user_turns = [
-                (i, m) for i, m in enumerate(_saved_msgs)
-                if m.get("role") == "user"
-            ]
             with st.container(height=260):
-                for _idx, _msg in reversed(_user_turns[-30:]):
-                    _label = (_msg.get("content") or "Untitled").strip()
-                    _short = _label if len(_label) <= 30 else _label[:30] + "…"
-                    if st.button(f"💬 {_short}", key=f"hist_{_idx}",
+                for _t in _threads:
+                    _tid = _t["thread_id"]
+                    _raw = _t["title"].replace("\n", " ").strip()
+                    _short = _raw if len(_raw) <= 28 else _raw[:28] + "…"
+                    _cnt = _t["count"]
+                    _is_cur = (_tid == st.session_state.get("active_thread"))
+                    _label = f"{'▸ ' if _is_cur else '💬 '}{_short} ({_cnt})"
+                    if st.button(_label, key=f"thread_{_tid}",
                                  use_container_width=True):
-                        st.session_state.chat = _saved_msgs[_idx : _idx + 2]
+                        st.session_state.active_thread = _tid
+                        st.session_state.chat = _load_chat_history(NOTEBOOK_ID, thread_id=_tid)
+                        st.session_state.last_answer = ""
                         st.session_state.pop("view_citation", None)
+                        st.session_state.notes_dialog_cit = None
                         st.rerun()
-   
+
+    # -- Language setting --------------------------------------------------
+    _LANG_OPTIONS = [
+        "English",
+        "中文 (Chinese)",
+        "Bahasa Melayu",
+        "தமிழ் (Tamil)",
+        "日本語 (Japanese)",
+    ]
+    st.session_state.language = st.selectbox(
+        "🌐 Language",
+        _LANG_OPTIONS,
+        index=_LANG_OPTIONS.index(st.session_state.get("language", "English"))
+        if st.session_state.get("language", "English") in _LANG_OPTIONS else 0,
+        help="Sets the language for AI answers.",
+    )
 
     # Download + Clear chat actions (scoped to current notebook).
     _chat_msgs = st.session_state.get("chat", [])
@@ -827,9 +851,6 @@ with st.sidebar:
             st.session_state.confirm_delete = None
             st.rerun()
 
-    # (The document scope selector now sits directly above the chat input in
-    # the centre column — see "Answering from" there, per PRD S5/6.4.)
-
     st.markdown("<div class='sm-h2' style='margin-top:12px'>⬆️ Add material</div>",
                 unsafe_allow_html=True)
     # A counter in the key lets us RESET the uploader (clears the file name +
@@ -936,12 +957,15 @@ with st.sidebar:
 # Shared render helpers
 # ===========================================================================
 def _save_message(role: str, content: str, citations=None) -> None:
-    """Persist a chat message to the active notebook (N4). Best-effort."""
+    """Persist a chat message to the active notebook + thread. Best-effort."""
     nb = st.session_state.get("active_nb")
     if not nb:
         return
+    tid = st.session_state.get("active_thread") or str(uuid.uuid4())
+    st.session_state.active_thread = tid
     try:
-        data.add_message(OWNER_ID, nb, role, content, citations=citations or [])
+        data.add_message(OWNER_ID, nb, role, content,
+                         citations=citations or [], thread_id=tid)
     except Exception:
         pass
 
@@ -971,7 +995,7 @@ def append_result(result: dict) -> None:
                 citations=result.get("citations"))
     elif kind == "translation":
         text = result.get("translation", "")
-        _append("assistant", f"**中文翻译**\n\n{text}")
+        _append("assistant", f"**Translation**\n\n{text}")
     elif kind == "quiz":
         qs = result.get("questions", [])
         st.session_state.quiz_questions = qs
@@ -986,21 +1010,10 @@ def append_result(result: dict) -> None:
 
 
 def process_prompt(prompt: str) -> None:
-    """Run one turn and append the user + assistant messages to state.
-
-    Rendering happens afterwards from session state inside the scroll panel,
-    so nothing is drawn twice and the page height stays fixed.
-    """
-    _GREETING_RE = re.compile(
-    r"^\s*(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening)|thanks|thank\s+you|thx)[!.,?\s]*$",
-    re.IGNORECASE,
-)
-
-def process_prompt(prompt: str) -> None:
     """Run one turn and append the user + assistant messages to state."""
     _GREETING_RE = re.compile(
-    r"^\s*(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening)|thanks|thank\s+you|thx)[!.,?\s]*$",
-    re.IGNORECASE,
+        r"^\s*(hi|hello|hey|yo|sup|good\s+(morning|afternoon|evening)|thanks|thank\s+you|thx)[!.,?\s]*$",
+        re.IGNORECASE,
     )
     _append("user", prompt)
     if _GREETING_RE.match(prompt):
@@ -1016,8 +1029,10 @@ def process_prompt(prompt: str) -> None:
         _append("assistant", reply)
         return
     try:
+        lang = st.session_state.get("language", "English")
+        run_prompt = f"{prompt} (Answer in {lang}.)" if lang and lang != "English" else prompt
         with st.spinner("Searching your sources…"):
-            out = router.run(prompt)
+            out = router.run(run_prompt)
         append_result(out.get("result") or {})
     except Exception as e:
         print("CHAT ERROR:", repr(e))
@@ -1041,17 +1056,12 @@ with col_chat:
                 "material, with sources cited.</div>", unsafe_allow_html=True)
     st.write("")
 
-    # (Preview + citation viewer render BELOW the chat input so opening them
-    #  never pushes the input out of view — see end of this column.)
-
-    # Welcome / empty state. Suggestion chips are built ONLY from the topics of
-    # the documents currently in scope (previous run's selection; [] = all).
-    # No documents in scope -> no chips, just a short hint (no hardcoded topics).
+    # Welcome / empty state.
     if not st.session_state.chat:
         st.markdown(
             "<div class='sm-hero'><div class='big'>👋 Ask your sources anything</div>"
             "<div class='sub'>Grounded in your uploaded material · summaries · "
-            "quizzes · Chinese translation · handwritten-notes checking</div></div>",
+            "quizzes · translation · handwritten-notes checking</div></div>",
             unsafe_allow_html=True,
         )
         _all_ids = [s["id"] for s in _sources()]
@@ -1068,16 +1078,12 @@ with col_chat:
         else:
             st.caption("📄 Upload a PDF to get started.")
 
-    # A clicked suggestion is handled first (updates state), then we rerun so
-    # the new turn shows in the history panel below.
     if st.session_state.pending_prompt:
         p = st.session_state.pending_prompt
         st.session_state.pending_prompt = None
         process_prompt(p)
         st.rerun()
 
-    # Conversation in a fixed-height, internally-scrolling panel so the page
-    # never grows forever: newest at the bottom, scroll up for older turns.
     if st.session_state.chat:
         history = st.container(height=config.CHAT_HEIGHT, key="chat_history")
         with history:
@@ -1087,7 +1093,6 @@ with col_chat:
                     st.markdown(msg["content"])
                     cited = msg.get("cited_sources")
                     if cited:
-                        # Clickable citations (C3): open the viewer at the page.
                         st.caption("Sources")
                         ccols = st.columns(min(3, len(cited)))
                         for ci, c in enumerate(cited):
@@ -1102,9 +1107,6 @@ with col_chat:
                         st.markdown(_citations_html(msg["citations"]),
                                     unsafe_allow_html=True)
 
-    # Document selector sits DIRECTLY ABOVE the chat input (PRD S5/6.4), with a
-    # visible "Answering from" line. Options/selection are source IDs (Supabase);
-    # retrieval filters Pinecone by owner_id + notebook_id + these source IDs.
     srcs_now = _sources()
     id_to_name = {s["id"]: s["name"] for s in srcs_now}
     scope = st.multiselect(
@@ -1123,17 +1125,12 @@ with col_chat:
                 f"📎 <b>Answering from:</b> {answering_from}</div>",
                 unsafe_allow_html=True)
 
-    # Input sits BELOW the conversation (ChatGPT-style). chat_input submits on
-    # Enter. Processing a typed prompt updates state then reruns.
     incoming = st.chat_input("Ask about your sources, or try 'summarize …', "
                              "'quiz me on …', 'translate …'")
     if incoming:
         process_prompt(incoming)
         st.rerun()
 
-    # Source preview (S3) / citation viewer (C3) render BELOW the chat input so
-    # opening them never pushes the input out of view. Close button at the TOP,
-    # pages in a fixed-height (~500px) scrollable container.
     if st.session_state.get("view_citation"):
         hdr = st.columns([0.75, 0.25])
         hdr[0].markdown("**📎 Citation**")
@@ -1162,15 +1159,13 @@ if col_tools is not None:
         st.markdown("<div class='sm-muted'>Generate study aids from your "
                     "sources.</div>", unsafe_allow_html=True)
         st.write("")
-        # Example placeholder from the user's OWN first in-scope topic; neutral
-        # when there are no documents (no hardcoded example topics).
         _tool_topics = _scope_topics(
             st.session_state.get("scope_sources", []),
             [s["id"] for s in _sources()])
         _ph = f"e.g. {_tool_topics[0]}" if _tool_topics else "Enter a topic"
         with st.container(height=config.TOOLS_HEIGHT, key="tools_panel"):
             t_sum, t_quiz, t_trans, t_notes = st.tabs(
-                ["📝 Summary", "❓ Quiz", "🀄 中文", "✍️ Notes"])
+                ["📝 Summary", "❓ Quiz", "🌐 Translate", "✍️ Notes"])
 
             # Summary ----------------------------------------------------------
             with t_sum:
@@ -1182,7 +1177,6 @@ if col_tools is not None:
                                           placeholder=_ph,
                                           label_visibility="collapsed")
                     st.caption("Press Enter to summarize")
-                    # Enter in the text box OR this button submits the form.
                     sum_go = st.form_submit_button("Generate summary",
                                                    use_container_width=True, type="primary")
                 if sum_go and topic:
@@ -1228,21 +1222,46 @@ if col_tools is not None:
 
             # Translation ------------------------------------------------------
             with t_trans:
-                st.markdown("<div class='sm-tool-head'>English → 中文</div>"
+                st.markdown("<div class='sm-tool-head'>Translate</div>"
                             "<div class='sm-tool-desc'>Translate the latest answer or your own text.</div>",
                             unsafe_allow_html=True)
+                _t_options = [
+                    "中文 (Chinese)",
+                    "English",
+                    "Bahasa Melayu",
+                    "தமிழ் (Tamil)",
+                    "日本語 (Japanese)",
+                ]
+                _t_default = st.session_state.get("language", "English")
+                if _t_default == "English":
+                    _t_default = "中文 (Chinese)"
+                target_lang = st.selectbox(
+                    "Translate to",
+                    _t_options,
+                    index=_t_options.index(_t_default) if _t_default in _t_options else 0,
+                    key="translate_target_lang",
+                )
                 default_text = st.session_state.get("last_answer", "")
                 with st.form("trans_form", clear_on_submit=False):
                     to_translate = st.text_area("Text", value=default_text, key="trans_text",
                                                 height=150, label_visibility="collapsed")
-                    # Ctrl+Enter submits a text_area inside a form.
-                    trans_go = st.form_submit_button("翻译成中文",
-                                                     use_container_width=True, type="primary")
+                    trans_go = st.form_submit_button(
+                        f"Translate to {target_lang}",
+                        use_container_width=True, type="primary"
+                    )
                 if trans_go and to_translate.strip():
                     with st.spinner("Translating…"):
-                        from tools.translate import translate_to_chinese
-                        res = translate_to_chinese(to_translate, client=client)
-                    st.markdown(f"<div class='sm-card'>{res.get('translation','')}</div>",
+                        if target_lang == "中文 (Chinese)":
+                            from tools.translate import translate_to_chinese
+                            res = translate_to_chinese(to_translate, client=client)
+                            out_txt = res.get("translation", "")
+                        else:
+                            out_txt = client.chat(
+                                f"Translate the following text accurately into {target_lang}. "
+                                "Preserve technical terms where helpful. Output only the translation.",
+                                to_translate,
+                            )
+                    st.markdown(f"<div class='sm-card'>{out_txt}</div>",
                                 unsafe_allow_html=True)
                 elif not default_text:
                     st.caption("Ask a question first, or paste text to translate.")
@@ -1265,7 +1284,7 @@ if col_tools is not None:
                         " If you allow the backup service below, your photo may "
                         "also be sent to Google Gemini (Google AI Studio free tier); "
                         "Google may use free-tier content to improve its products.")
-                st.caption(f"📸 Tip: straight-on, even lighting, dark ink on light paper.")
+                st.caption("📸 Tip: straight-on, even lighting, dark ink on light paper.")
                 st.caption(f"🔒 {_privacy}  Your photo is NOT stored unless you choose to save it.")
                 img = st.file_uploader("Notes image", type=["png", "jpg", "jpeg"],
                                        key="notes_img", label_visibility="collapsed")
@@ -1289,9 +1308,6 @@ if col_tools is not None:
                         "if the main service is unavailable",
                         key="notes_gemini_consent"))
 
-                # Step 1 — transcribe (only what's written, [?] for unreadable).
-                # Successful transcriptions are cached by image hash in session state
-                # so reruns / repeat clicks never resend the same image.
                 if img is not None and st.button("1 · Transcribe", key="notes_tx_btn",
                                                  use_container_width=True, type="primary"):
                     data_bytes = img.getvalue()
@@ -1332,7 +1348,6 @@ if col_tools is not None:
                             outage = True
                             logger.warning("transcribe_notes raised: %s", _tx_exc)
 
-                        # Check if the main service actually returned usable text
                         text_ok = bool(
                             not outage
                             and res
@@ -1341,7 +1356,6 @@ if col_tools is not None:
                             and (res.get("text") or "").strip()
                         )
 
-                        # Unified fallback: if main failed for ANY reason and user consented, try Gemini
                         if not text_ok and gemini_consent and config.GEMINI_API_KEY:
                             try:
                                 sstat.update(label="Trying the backup service (Gemini)…")
@@ -1376,7 +1390,6 @@ if col_tools is not None:
                             outage = True
                             sstat.update(label="Service unavailable", state="error")
 
-                        # Cache successful transcription & run careful mode if requested
                         if text_ok and not cached:
                             tx_cache[img_hash] = {
                                 "text": res["text"],
@@ -1415,7 +1428,7 @@ if col_tools is not None:
                             res.get("confidence", ""), res.get("confidence_reason", ""))
                         st.session_state.notes_tx_failed = False
                         st.session_state.notes_uncertain = uncertain_n
-                        st.session_state.notes_image = data_bytes  # kept in session only
+                        st.session_state.notes_image = data_bytes
                     else:
                         st.session_state.notes_tx_conf = ("", "")
                         st.session_state.notes_tx_failed = True
@@ -1425,7 +1438,6 @@ if col_tools is not None:
                             "You can type or paste your notes below.")
                         st.info(note)
 
-                # Step 2 — editable notes box (works with typed text and no photo).
                 conf, reason = st.session_state.get("notes_tx_conf", ("", ""))
                 if (conf and not st.session_state.get("notes_tx_failed")
                         and st.session_state.get("notes_transcript", "").strip()):
@@ -1444,7 +1456,6 @@ if col_tools is not None:
                         use_container_width=True, type="primary")
                 st.caption("Checked against: " + answering_from)
 
-                # Save notes to this notebook (P1): store image + index transcript.
                 if st.button("💾 Save notes to this notebook", key="notes_save",
                              use_container_width=True):
                     if not edited.strip():
@@ -1481,9 +1492,7 @@ if col_tools is not None:
                                 sstat.update(label="Done", state="complete")
                         except Exception:
                             res = {"note": "Could not check your notes right now. Please try again."}
-                        # Store the result so it survives reruns.
                         st.session_state[f"notes_result_{NOTEBOOK_ID}"] = res
-                        # Persist the check (PRD 13).
                         try:
                             import json as _json
                             data.add_note_check(
@@ -1495,7 +1504,6 @@ if col_tools is not None:
                         except Exception:
                             pass
 
-                # Render the stored report on every run (survives reruns).
                 _stored = st.session_state.get(f"notes_result_{NOTEBOOK_ID}")
                 if _stored:
                     if _stored.get("page_mismatch"):
@@ -1511,7 +1519,6 @@ if col_tools is not None:
                                             f"View p.{pg} — {_pretty(c['source_file'])}",
                                             key=f"ncite_{c.get('_order', id(c))}",
                                             use_container_width=True):
-                                        # Open in a dialog so the report is not lost.
                                         st.session_state.notes_dialog_cit = {
                                             "source_id": c["source_id"],
                                             "source_file": c["source_file"],
@@ -1526,7 +1533,6 @@ if col_tools is not None:
                     else:
                         st.info("Nothing to check yet. Add your notes first.")
 
-                # Notes citation dialog — opens without clearing the report.
                 if st.session_state.get("notes_dialog_cit"):
                     _notes_citation_dialog()
                     st.session_state.notes_dialog_cit = None

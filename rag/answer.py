@@ -75,6 +75,7 @@ def rewrite_query(question: str, history: list, *, client=None) -> str:
         pass
     return question
 
+
 # Exact sentence the model must use when nothing covers the question. Detecting
 # it lets the UI show NO sources (PRD C2/C4).
 NOT_COVERED = "This isn't covered in your sources."
@@ -92,7 +93,7 @@ _SYSTEM = (
     "matching the question and ignore the rest — never blend two modules.\n"
     "- Be clear and concise, suitable for a student revising.\n"
     "- Cite the excerpts you used with their bracket numbers, e.g. [1], [2].\n"
-    "- Prefer the students' own wording where helpful."
+    "- Prefer the students' own wording where helpful.\n"
     "- Be warm, encouraging, and clear—like a helpful study buddy—while staying concise.\n"
 )
 
@@ -183,10 +184,12 @@ def answer_question(
     notebook_id: Optional[str] = None,
     threshold: Optional[float] = None,
     history: Optional[list] = None,
+    language: str = "English",
 ) -> RAGAnswer:
     """Retrieve, gate weak matches, then produce a grounded cited answer.
 
     ``history`` is the recent chat turns used for context and follow-up rewriting.
+    ``language`` controls the output language when the question is covered.
     """
     # Rewrite follow-up questions into standalone queries for retrieval.
     retrieval_question = question
@@ -213,8 +216,17 @@ def answer_question(
         f"Question: {question}\n\n"
         "Answer using only the excerpts above, and cite with [n]."
     )
+
+    system_prompt = _SYSTEM
+    if language and language != "English":
+        system_prompt += (
+            f"\n- IMPORTANT: If the answer IS covered by the excerpts, write your "
+            f"response in {language}. (If it is NOT covered, still reply EXACTLY: "
+            f"'{NOT_COVERED}'.)\n"
+        )
+
     try:
-        text = client.chat(_SYSTEM, user)
+        text = client.chat(system_prompt, user)
     except Exception:
         return _fallback_answer(question, passages)
 

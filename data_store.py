@@ -256,16 +256,38 @@ class MemoryStore:
 
     # -- messages / attempts / note checks --------------------------------
     def add_message(self, owner_id: str, notebook_id: str, role: str,
-                    content: str, citations=None, confidence: str = "") -> dict:
+                    content: str, citations=None, confidence: str = "",
+                    thread_id: Optional[str] = None) -> dict:
         m = {"id": str(uuid.uuid4()), "owner_id": owner_id,
-             "notebook_id": notebook_id, "role": role, "content": content,
+             "notebook_id": notebook_id, "thread_id": thread_id,
+             "role": role, "content": content,
              "citations": citations or [], "confidence": confidence}
         self.messages.append(m)
         return m
 
-    def list_messages(self, owner_id: str, notebook_id: str) -> List[dict]:
-        return [m for m in self.messages
+    def list_messages(self, owner_id: str, notebook_id: str,
+                      thread_id: Optional[str] = None) -> List[dict]:
+        rows = [m for m in self.messages
                 if m["owner_id"] == owner_id and m["notebook_id"] == notebook_id]
+        if thread_id is not None:
+            rows = [m for m in rows if (m.get("thread_id") or "legacy") == thread_id]
+        return rows
+
+    def list_threads(self, owner_id: str, notebook_id: str) -> List[dict]:
+        """Return one summary dict per chat thread in a notebook."""
+        rows = self.list_messages(owner_id, notebook_id)
+        threads: dict = {}
+        for m in rows:
+            tid = m.get("thread_id") or "legacy"
+            if tid not in threads:
+                title = (m.get("content") or "Untitled chat").strip()
+                if m.get("role") != "user":
+                    title = "Previous chat" if tid == "legacy" else "New chat"
+                threads[tid] = {"thread_id": tid, "title": title, "count": 0}
+            elif threads[tid]["title"] in ("New chat", "Previous chat") and m.get("role") == "user":
+                threads[tid]["title"] = (m.get("content") or "Untitled chat").strip()
+            threads[tid]["count"] += 1
+        return list(reversed(list(threads.values())))
 
     def delete_messages(self, owner_id: str, notebook_id: str) -> None:
         self.messages = [m for m in self.messages
@@ -520,13 +542,38 @@ class SupabaseStore:
 
     # -- messages / attempts / note checks --------------------------------
     def add_message(self, owner_id: str, notebook_id: str, role: str,
-                    content: str, citations=None, confidence: str = "") -> dict:
-        return self._insert("messages", {
+                    content: str, citations=None, confidence: str = "",
+                    thread_id: Optional[str] = None) -> dict:
+        row = {
             "owner_id": owner_id, "notebook_id": notebook_id, "role": role,
-            "content": content, "citations": citations or [], "confidence": confidence})
+            "content": content, "citations": citations or [], "confidence": confidence,
+        }
+        if thread_id is not None:
+            row["thread_id"] = thread_id
+        return self._insert("messages", row)
 
-    def list_messages(self, owner_id: str, notebook_id: str) -> List[dict]:
-        return self._select("messages", owner_id, notebook_id=notebook_id)
+    def list_messages(self, owner_id: str, notebook_id: str,
+                      thread_id: Optional[str] = None) -> List[dict]:
+        rows = self._select("messages", owner_id, notebook_id=notebook_id)
+        if thread_id is not None:
+            rows = [m for m in rows if (m.get("thread_id") or "legacy") == thread_id]
+        return rows
+
+    def list_threads(self, owner_id: str, notebook_id: str) -> List[dict]:
+        """Return one summary dict per chat thread in a notebook."""
+        rows = self.list_messages(owner_id, notebook_id)
+        threads: dict = {}
+        for m in rows:
+            tid = m.get("thread_id") or "legacy"
+            if tid not in threads:
+                title = (m.get("content") or "Untitled chat").strip()
+                if m.get("role") != "user":
+                    title = "Previous chat" if tid == "legacy" else "New chat"
+                threads[tid] = {"thread_id": tid, "title": title, "count": 0}
+            elif threads[tid]["title"] in ("New chat", "Previous chat") and m.get("role") == "user":
+                threads[tid]["title"] = (m.get("content") or "Untitled chat").strip()
+            threads[tid]["count"] += 1
+        return list(reversed(list(threads.values())))
 
     def delete_messages(self, owner_id: str, notebook_id: str) -> None:
         self._delete("messages", owner_id, {"notebook_id": notebook_id})
