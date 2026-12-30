@@ -1,17 +1,17 @@
 """StudyMate — AI Lecture Assistant (premium redesign, Streamlit).
 
 A unified learning workspace:
-- LEFT sidebar  : branding, New Chat, Chat History, Language, source library, upload.
+- LEFT sidebar  : branding, New Chat, Chat History (with rename), Language,
+                  source library (select + status), upload.
 - CENTER        : the AI study assistant — welcome screen with suggested
                   prompts, a clean conversation, and Perplexity-style citations
                   that show ONLY the sources the answer actually used.
-- RIGHT panel   : collapsible study tools (Summary, Quiz, Translate, Notes Checker).
+- RIGHT panel   : collapsible study tools (Summary, Quiz, Notes Checker).
+                  (Translation is controlled globally via the sidebar Language
+                  setting, which translates both the UI and AI responses.)
 
-All backend logic is preserved: NVIDIA NIM via nvidia_client, Chroma retrieval,
-the LangGraph router, and every study tool. This file is presentation only.
-
-Run (project venv):
-    .venv\\Scripts\\python.exe -m streamlit run app.py
+All backend logic is preserved: NVIDIA NIM via nvidia_client, Chroma/Pinecone
+retrieval, the LangGraph router, and every study tool.
 """
 
 from __future__ import annotations
@@ -41,12 +41,276 @@ from ingest.loader import load_pdf
 from ingest.pipeline import ingest_pdf
 
 
-def format_sgt(iso_str: str) -> str:
-    """Format an ISO-8601 UTC timestamp as 'DD Mon YYYY HH:MM SGT'.
+# ===========================================================================
+# UI Translation Dictionary (Full-screen i18n for supported languages)
+# ===========================================================================
+_UI_TEXT = {
+    "English": {
+        "brand_tag": "AI Lecture Assistant",
+        "new_chat": "✦  New chat",
+        "chat_history": "🕘 Chat History",
+        "no_saved_chats": "No saved chats in this notebook yet.",
+        "rename_chat_ph": "New chat title…",
+        "rename_chat_btn": "Rename current chat",
+        "rename_chat_err": "Enter a title first.",
+        "chat_renamed": "Chat renamed",
+        "language_label": "🌐 Language",
+        "language_help": "Translates the interface and AI answers.",
+        "download_chat": "⬇ Download chat",
+        "clear_chat": "🗑 Clear chat",
+        "clear_chat_warn": "Clear this notebook's chat history from the screen? (Saved messages in Supabase are kept.)",
+        "clear_btn": "Clear",
+        "cancel_btn": "Cancel",
+        "notebooks_h": "📓 Notebooks",
+        "last_opened": "Last opened",
+        "rename_del_nb": "Rename / delete this notebook",
+        "nb_name_ph": "Notebook name",
+        "press_enter_save": "Press Enter to save",
+        "save_name": "Save name",
+        "delete_btn": "Delete",
+        "delete_all": "Delete everything",
+        "no_nbs": "No notebooks yet — upload a PDF to create your first one.",
+        "new_nb": "➕ New notebook",
+        "press_enter_create": "Press Enter to create",
+        "create_btn": "Create",
+        "library_h": "📚 Your Library",
+        "search_ph": "Search materials…",
+        "docs_count": "{shown} of {total} documents",
+        "preview_btn": "Preview",
+        "add_mat_h": "⬆️ Add material",
+        "upload_pdf": "Upload a PDF",
+        "status_h": "Status",
+        "ai_online": "AI online",
+        "docs_in_nb": "{n} documents in this notebook",
+        "vision_ready": "Vision ready",
+        "vision_unavail": "Vision unavailable",
+        "show_tools": "Show study tools",
+        "account_h": "👤 Account",
+        "signed_in_as": "Signed in as {email}",
+        "sign_out": "Sign out",
+        "delete_acct": "Delete my account",
+        "main_h1": "Study Assistant",
+        "main_sub": "Answers are grounded in your uploaded material, with sources cited.",
+        "hero_big": "👋 Ask your sources anything",
+        "hero_sub": "Grounded in your uploaded material · summaries · quizzes · handwritten-notes checking",
+        "try_one": "Try one of these:",
+        "upload_hint": "📄 Upload a PDF to get started.",
+        "all_docs": "All documents",
+        "answering_from": "Answering from:",
+        "chat_input_ph": "Ask about your sources, or try 'summarize …', 'quiz me on …'",
+        "tools_h": "🛠️ Study Tools",
+        "tools_sub": "Generate study aids from your sources.",
+        "tab_sum": "📝 Summary",
+        "tab_quiz": "❓ Quiz",
+        "tab_notes": "✍️ Notes",
+        "sum_head": "Topic summary",
+        "sum_desc": "A concise, cited revision summary.",
+        "sum_enter": "Press Enter to summarize",
+        "sum_btn": "Generate summary",
+        "quiz_head": "Practice quiz",
+        "quiz_desc": "Multiple-choice questions from your sources.",
+        "quiz_enter": "Press Enter to generate quiz",
+        "quiz_btn": "Generate quiz",
+        "quiz_empty": "Generate a quiz to see interactive questions here.",
+        "notes_head": "Handwritten notes checker",
+        "notes_desc": "Transcribe your notes and check them against your sources.",
+        "notes_btn_tx": "1 · Transcribe",
+        "notes_btn_check": "2 · Check against selected sources",
+        "notes_btn_save": "💾 Save notes to this notebook",
+        "searching": "Searching your sources…",
+        "translating": "Translating to {lang}…",
+        "greeting": (
+            "Hey there! 👋 I'm StudyMate, ready to help you revise. "
+            "Ask me anything about your uploaded notes, or try **\"summarize …\"**, "
+            "or **\"quiz me on …\"**."
+        ),
+        "thanks": "You're welcome! Let me know if you want to explore anything else in your notes or try a quick quiz.",
+        "sources_label": "Sources",
+        "close_btn": "Close",
+        "close_preview": "Close preview",
+        "enter_topic": "Enter a topic",
+    },
+    "中文 (Chinese)": {
+        "brand_tag": "AI 课程学习助手",
+        "new_chat": "✦  新建对话",
+        "chat_history": "🕘 对话历史",
+        "no_saved_chats": "此笔记本暂无保存的对话。",
+        "rename_chat_ph": "输入新对话标题…",
+        "rename_chat_btn": "重命名当前对话",
+        "rename_chat_err": "请先输入标题。",
+        "chat_renamed": "对话已重命名",
+        "language_label": "🌐 语言",
+        "language_help": "翻译界面文字以及 AI 的回复内容。",
+        "download_chat": "⬇ 下载对话",
+        "clear_chat": "🗑 清空对话",
+        "clear_chat_warn": "清空当前屏幕上的对话记录？（Supabase 中已保存的消息仍会保留。）",
+        "clear_btn": "清空",
+        "cancel_btn": "取消",
+        "notebooks_h": "📓 笔记本",
+        "last_opened": "上次打开",
+        "rename_del_nb": "重命名 / 删除此笔记本",
+        "nb_name_ph": "笔记本名称",
+        "press_enter_save": "按回车保存",
+        "save_name": "保存名称",
+        "delete_btn": "删除",
+        "delete_all": "全部删除",
+        "no_nbs": "暂无笔记本 — 上传 PDF 以创建你的第一个笔记本。",
+        "new_nb": "➕ 新建笔记本",
+        "press_enter_create": "按回车创建",
+        "create_btn": "创建",
+        "library_h": "📚 我的资料库",
+        "search_ph": "搜索资料…",
+        "docs_count": "共 {total} 份文档（显示 {shown} 份）",
+        "preview_btn": "预览",
+        "add_mat_h": "⬆️ 添加资料",
+        "upload_pdf": "上传 PDF",
+        "status_h": "状态",
+        "ai_online": "AI 在线",
+        "docs_in_nb": "此笔记本有 {n} 份文档",
+        "vision_ready": "视觉识别就绪",
+        "vision_unavail": "视觉识别不可用",
+        "show_tools": "显示学习工具",
+        "account_h": "👤 账户",
+        "signed_in_as": "当前登录：{email}",
+        "sign_out": "退出登录",
+        "delete_acct": "删除我的账户",
+        "main_h1": "学习助手",
+        "main_sub": "回答严格基于你上传的资料，并标注来源。",
+        "hero_big": "👋 向你的学习资料提问",
+        "hero_sub": "基于上传资料回答 · 摘要总结 · 练习测验 · 手写笔记检查",
+        "try_one": "试试这些问题：",
+        "upload_hint": "📄 上传 PDF 即可开始。",
+        "all_docs": "所有文档",
+        "answering_from": "当前参考：",
+        "chat_input_ph": "向你的资料提问，或输入“summarize …”、“quiz me on …”",
+        "tools_h": "🛠️ 学习工具",
+        "tools_sub": "根据你的资料生成学习辅助内容。",
+        "tab_sum": "📝 摘要",
+        "tab_quiz": "❓ 测验",
+        "tab_notes": "✍️ 笔记",
+        "sum_head": "主题摘要",
+        "sum_desc": "简明扼要、附带来源引用的复习摘要。",
+        "sum_enter": "按回车生成摘要",
+        "sum_btn": "生成摘要",
+        "quiz_head": "练习测验",
+        "quiz_desc": "根据你的资料生成选择题。",
+        "quiz_enter": "按回车生成测验",
+        "quiz_btn": "生成测验",
+        "quiz_empty": "生成测验后，这里将显示交互式题目。",
+        "notes_head": "手写笔记检查器",
+        "notes_desc": "识别手写笔记并与你的资料进行核对。",
+        "notes_btn_tx": "1 · 识别文字",
+        "notes_btn_check": "2 · 与所选资料核对",
+        "notes_btn_save": "💾 保存笔记到此笔记本",
+        "searching": "正在检索你的资料…",
+        "translating": "正在翻译为 {lang}…",
+        "greeting": (
+            "嗨！👋 我是 StudyMate，随时陪你复习。"
+            "你可以问我关于笔记的任何问题，或者试试 **“总结 …”** 或 **“出题考我 …”**。"
+        ),
+        "thanks": "不客气！如果你还想继续复习笔记或做个小测验，随时告诉我。",
+        "sources_label": "来源",
+        "close_btn": "关闭",
+        "close_preview": "关闭预览",
+        "enter_topic": "输入主题",
+    },
+    "Bahasa Melayu": {
+        "brand_tag": "Pembantu Kuliah AI",
+        "new_chat": "✦  Sembang baharu",
+        "chat_history": "🕘 Sejarah Sembang",
+        "no_saved_chats": "Tiada sembang disimpan dalam buku nota ini lagi.",
+        "rename_chat_ph": "Tajuk sembang baharu…",
+        "rename_chat_btn": "Namakan semula sembang",
+        "rename_chat_err": "Masukkan tajuk dahulu.",
+        "chat_renamed": "Sembang dinamakan semula",
+        "language_label": "🌐 Bahasa",
+        "language_help": "Menterjemah antaramuka dan jawapan AI.",
+        "download_chat": "⬇ Muat turun sembang",
+        "clear_chat": "🗑 Padam sembang",
+        "clear_chat_warn": "Padam sejarah sembang dari skrin? (Mesej dalam Supabase masih disimpan.)",
+        "clear_btn": "Padam",
+        "cancel_btn": "Batal",
+        "notebooks_h": "📓 Buku Nota",
+        "last_opened": "Terakhir dibuka",
+        "rename_del_nb": "Namakan semula / padam buku nota",
+        "nb_name_ph": "Nama buku nota",
+        "press_enter_save": "Tekan Enter untuk simpan",
+        "save_name": "Simpan nama",
+        "delete_btn": "Padam",
+        "delete_all": "Padam semua",
+        "no_nbs": "Tiada buku nota lagi — muat naik PDF untuk bermula.",
+        "new_nb": "➕ Buku nota baharu",
+        "press_enter_create": "Tekan Enter untuk cipta",
+        "create_btn": "Cipta",
+        "library_h": "📚 Perpustakaan Anda",
+        "search_ph": "Cari bahan…",
+        "docs_count": "{shown} daripada {total} dokumen",
+        "preview_btn": "Pratonton",
+        "add_mat_h": "⬆️ Tambah bahan",
+        "upload_pdf": "Muat naik PDF",
+        "status_h": "Status",
+        "ai_online": "AI dalam talian",
+        "docs_in_nb": "{n} dokumen dalam buku nota ini",
+        "vision_ready": "Visi sedia",
+        "vision_unavail": "Visi tidak tersedia",
+        "show_tools": "Papar alat belajar",
+        "account_h": "👤 Akaun",
+        "signed_in_as": "Log masuk sebagai {email}",
+        "sign_out": "Log keluar",
+        "delete_acct": "Padam akaun saya",
+        "main_h1": "Pembantu Belajar",
+        "main_sub": "Jawapan berdasarkan bahan muat naik anda, lengkap dengan sumber.",
+        "hero_big": "👋 Tanya sumber anda apa sahaja",
+        "hero_sub": "Berdasarkan bahan anda · ringkasan · kuiz · semakan nota tulisan tangan",
+        "try_one": "Cuba salah satu ini:",
+        "upload_hint": "📄 Muat naik PDF untuk bermula.",
+        "all_docs": "Semua dokumen",
+        "answering_from": "Menjawab daripada:",
+        "chat_input_ph": "Tanya tentang sumber anda, atau cuba 'summarize …', 'quiz me on …'",
+        "tools_h": "🛠️ Alat Belajar",
+        "tools_sub": "Jana bahan ulang kaji daripada sumber anda.",
+        "tab_sum": "📝 Ringkasan",
+        "tab_quiz": "❓ Kuiz",
+        "tab_notes": "✍️ Nota",
+        "sum_head": "Ringkasan topik",
+        "sum_desc": "Ringkasan ulang kaji ringkas berserta sumber.",
+        "sum_enter": "Tekan Enter untuk ringkaskan",
+        "sum_btn": "Jana ringkasan",
+        "quiz_head": "Kuiz latihan",
+        "quiz_desc": "Soalan aneka pilihan daripada sumber anda.",
+        "quiz_enter": "Tekan Enter untuk jana kuiz",
+        "quiz_btn": "Jana kuiz",
+        "quiz_empty": "Jana kuiz untuk melihat soalan interaktif di sini.",
+        "notes_head": "Penyemak nota tulisan tangan",
+        "notes_desc": "Transkripsi nota anda dan semak dengan sumber.",
+        "notes_btn_tx": "1 · Transkripsi",
+        "notes_btn_check": "2 · Semak dengan sumber dipilih",
+        "notes_btn_save": "💾 Simpan nota ke buku nota ini",
+        "searching": "Mencari dalam sumber anda…",
+        "translating": "Menterjemah ke {lang}…",
+        "greeting": (
+            "Hai! 👋 Saya StudyMate, sedia membantu anda mengulang kaji. "
+            "Tanya apa sahaja tentang nota anda, atau cuba **\"summarize …\"** atau **\"quiz me on …\"**."
+        ),
+        "thanks": "Sama-sama! Beritahu saya jika anda mahu ulang kaji topik lain atau cuba kuiz.",
+        "sources_label": "Sumber",
+        "close_btn": "Tutup",
+        "close_preview": "Tutup pratonton",
+        "enter_topic": "Masukkan topik",
+    },
+}
 
-    Uses zoneinfo (Python 3.9+). Falls back to a simple +8 h offset
-    so the app works even without the tzdata package.
-    """
+
+def _tr(key: str, **kwargs) -> str:
+    """Return UI text for the active language, falling back to English."""
+    lang = st.session_state.get("language", "English")
+    table = _UI_TEXT.get(lang) or _UI_TEXT["English"]
+    txt = table.get(key, _UI_TEXT["English"].get(key, key))
+    return txt.format(**kwargs) if kwargs else txt
+
+
+def format_sgt(iso_str: str) -> str:
+    """Format an ISO-8601 UTC timestamp as 'DD Mon YYYY HH:MM SGT'."""
     if not iso_str:
         return ""
     try:
@@ -60,7 +324,6 @@ def format_sgt(iso_str: str) -> str:
         dt = datetime.fromisoformat(dt_str).astimezone(tz)
         return f"{dt.day} {dt.strftime('%b %Y %H:%M SGT')}"
     except Exception:
-        # Last resort: strip the T and use first 16 chars
         return (iso_str or "").replace("T", " ")[:16] + " UTC"
 
 
@@ -74,8 +337,6 @@ st.set_page_config(page_title="StudyMate — AI Lecture Assistant",
                    page_icon="🎓", layout="wide",
                    initial_sidebar_state="auto")
 
-# Merge over a complete default palette so a missing/old THEME key can never
-# crash the CSS (defensive against a stale cached config module).
 _THEME_DEFAULTS = {
     "primary": "#4f46e5", "primary_soft": "#eef2ff", "secondary": "#2563eb",
     "background": "#f8fafc", "surface": "#ffffff", "accent": "#6366f1",
@@ -85,9 +346,6 @@ _THEME_DEFAULTS = {
 T = {**_THEME_DEFAULTS, **getattr(config, "THEME", {})}
 
 
-# ===========================================================================
-# Design system (injected once): Inter font + tokens + component styles.
-# ===========================================================================
 def inject_css() -> None:
     st.markdown(
         f"""
@@ -101,13 +359,11 @@ def inject_css() -> None:
         .block-container {{ padding-top: 2.6rem; padding-bottom: 1rem; max-width: 1500px; }}
         header[data-testid="stHeader"] {{ background: transparent; }}
 
-        /* --- typographic scale --- */
         .sm-h1 {{ font-size: 1.55rem; font-weight: 800; color: {T['text']};
                   letter-spacing: -0.02em; margin: 0; }}
         .sm-h2 {{ font-size: 1.05rem; font-weight: 700; color: {T['text']}; margin: 0 0 2px; }}
         .sm-muted {{ color: {T['text_muted']}; font-size: 0.86rem; }}
 
-        /* --- brand --- */
         .sm-brand {{ display:flex; align-items:center; gap:10px; margin-bottom:4px; }}
         .sm-logo {{ width:34px; height:34px; border-radius:9px;
                     background:linear-gradient(135deg,{T['primary']},{T['secondary']});
@@ -117,7 +373,6 @@ def inject_css() -> None:
                           letter-spacing:-0.02em; }}
         .sm-brand-tag {{ font-size:0.72rem; color:{T['text_muted']}; margin-top:-3px; }}
 
-        /* --- source items --- */
         .sm-src {{ display:flex; align-items:center; gap:8px; padding:8px 10px;
                    border:1px solid {T['border']}; border-radius:10px;
                    background:{T['surface']}; margin-bottom:6px; font-size:0.84rem;
@@ -125,60 +380,44 @@ def inject_css() -> None:
         .sm-src.active {{ border-color:{T['primary']}; background:{T['primary_soft']}; }}
         .sm-src .doc {{ font-size:1rem; }}
 
-        /* --- status dots --- */
         .sm-status {{ display:flex; align-items:center; gap:7px; font-size:0.8rem;
                       color:{T['text_muted']}; padding:3px 0; }}
         .dot {{ width:8px; height:8px; border-radius:50%; display:inline-block; }}
         .dot.ok {{ background:{T['success']}; }}
         .dot.warn {{ background:#f59e0b; }}
 
-        /* --- chips / citations --- */
         .sm-chip {{ display:inline-block; background:{T['primary_soft']};
                     color:{T['primary']}; border:1px solid #c7d2fe;
                     padding:3px 10px; border-radius:999px; font-size:0.76rem;
                     font-weight:600; margin:3px 5px 0 0; }}
 
-        /* --- welcome hero --- */
         .sm-hero {{ text-align:center; padding:34px 10px 12px; }}
         .sm-hero .big {{ font-size:1.7rem; font-weight:800; color:{T['text']};
                          letter-spacing:-0.02em; }}
         .sm-hero .sub {{ color:{T['text_muted']}; margin-top:6px; font-size:0.95rem; }}
 
-        /* --- cards --- */
         .sm-card {{ background:{T['surface']}; border:1px solid {T['border']};
                     border-radius:14px; padding:16px 18px; box-shadow:0 1px 2px rgba(16,24,40,0.04); }}
         .sm-tool-head {{ font-weight:700; color:{T['text']}; font-size:0.98rem; }}
         .sm-tool-desc {{ color:{T['text_muted']}; font-size:0.82rem; margin-bottom:8px; }}
 
-        /* --- buttons --- */
         .stButton > button {{ border-radius:10px; font-weight:600; border:1px solid {T['border']}; }}
         .stButton > button[kind="primary"] {{
             background:{T['primary']}; border-color:{T['primary']}; }}
         .stButton > button:hover {{ border-color:{T['primary']}; color:{T['primary']}; }}
         .stButton > button[kind="primary"]:hover {{ color:white; filter:brightness(1.05); }}
 
-        /* chat input polish */
         .stChatInput textarea {{ border-radius:12px !important; }}
-
-        /* Hide the "Press Enter to submit form" hint that overlaps placeholders
-           (Streamlit 1.42+ renders it as InputInstructions). */
         [data-testid="InputInstructions"] {{ display:none !important; }}
         div[data-testid="stForm"] [data-testid="InputInstructions"] {{ display:none !important; }}
 
-        /* --- Mobile / narrow-screen (phone) -------------------------------- */
         @media (max-width: 768px) {{
-          /* Stack columns: chat and tools each take full width */
           [data-testid="column"] {{ min-width: 100% !important; flex: 1 1 100% !important; }}
-          /* Use viewport-relative height for the chat history box */
           [data-testid="stVerticalBlockBorderWrapper"] {{
             max-width: 100vw !important; overflow-x: hidden !important; }}
-          /* Height overrides for the two main scrollable panels */
           .st-key-chat_history {{ height: 60vh !important; }}
           .st-key-tools_panel {{ height: 70vh !important; }}
-          /* Sidebar buttons fill width on mobile */
-          section[data-testid="stSidebar"] button {{
-            width: 100% !important; }}
-          /* Prevent any element overflowing horizontally */
+          section[data-testid="stSidebar"] button {{ width: 100% !important; }}
           .block-container, .main {{ overflow-x: hidden !important; max-width: 100vw !important; }}
         }}
         </style>
@@ -190,12 +429,6 @@ def inject_css() -> None:
 inject_css()
 
 
-# ===========================================================================
-# Login gate (PRD 6.1). When OIDC is configured but the user isn't signed in,
-# show the privacy notice + Google/Microsoft buttons and stop. Local dev with
-# no [auth] secret skips the gate (single-user). Expired/missing login shows no
-# data (A6): we stop before any store is read.
-# ===========================================================================
 def _login_screen() -> None:
     st.markdown("<div class='sm-hero'><div class='big'>🎓 StudyMate</div>"
                 "<div class='sub'>Sign in to your private study workspace.</div>"
@@ -211,14 +444,9 @@ if auth.auth_enabled() and not auth.is_logged_in():
     _login_screen()
     st.stop()
 
-# owner_id comes from the verified server session (never user input). When auth
-# is disabled for local dev, use a fixed local owner so data still namespaces.
 OWNER_ID = auth.current_owner_id() or "local-dev-owner"
 
 
-# ===========================================================================
-# Cached resources + session state
-# ===========================================================================
 @st.cache_resource(show_spinner=False)
 def get_client() -> NvidiaClient:
     return NvidiaClient()
@@ -226,33 +454,25 @@ def get_client() -> NvidiaClient:
 
 @st.cache_resource(show_spinner=False)
 def get_data_store(_vstore):
-    # Single data-access layer; deletes vectors via the injected store.py.
     return make_data_store(vector_deleter=_vstore)
 
 
 @st.cache_resource(show_spinner=False)
 def get_topics_cache():
-    # Per-document topics, extracted once at ingest (never on a normal rerun).
     return LocalTopicsCache()
 
 
 @st.cache_resource(show_spinner=False)
 def get_vstore():
-    # The ONLY Pinecone handle in the app (store.py). In-memory when no key.
     return make_store()
 
 
 client = get_client()
 vstore = get_vstore()
 topics_cache = get_topics_cache()
-# data_store deletes vectors on cascade via the vector store (store.py).
 data = get_data_store(vstore)
 
-# Account setup (server-side): upsert the profile row ONLY. The default notebook
-# is created LAZILY on first upload (see _ensure_notebook) so logging in never
-# creates an empty notebook. Do NOT swallow failures here.
 if not getattr(data, "available", lambda: True)():
-    # Only when the Supabase URL or key is missing (offline/in-memory dev).
     st.warning("Account storage unavailable (Supabase not configured).")
     st.stop()
 try:
@@ -265,7 +485,6 @@ except Exception as e:
 
 
 def _current_notebook_id():
-    """The user's notebook id if one exists already, else None (no create)."""
     try:
         nbs = data.list_notebooks(OWNER_ID)
         return nbs[0]["id"] if nbs else None
@@ -274,11 +493,6 @@ def _current_notebook_id():
 
 
 def _ensure_notebook():
-    """Get-or-create the ACTIVE notebook (called only when uploading).
-
-    If the user already has an active notebook selected, use it; otherwise
-    get-or-create the default, select it, and return its id.
-    """
     nb_id = st.session_state.get("active_nb")
     if nb_id:
         return nb_id
@@ -288,7 +502,6 @@ def _ensure_notebook():
 
 
 def _load_chat_history(notebook_id, thread_id=None):
-    """Load a notebook/thread's saved chat into session. [] if none/unavailable."""
     if not notebook_id:
         return []
     try:
@@ -301,7 +514,7 @@ def _load_chat_history(notebook_id, thread_id=None):
             for m in rows]
 
 
-st.session_state.setdefault("chat", [])            # [{role, content, citations}]
+st.session_state.setdefault("chat", [])
 st.session_state.setdefault("active_thread", str(uuid.uuid4()))
 st.session_state.setdefault("last_answer", "")
 st.session_state.setdefault("quiz_questions", [])
@@ -312,13 +525,10 @@ st.session_state.setdefault("scope_sources", [])
 st.session_state.setdefault("notes_dialog_cit", None)
 st.session_state.setdefault("language", "English")
 
-# Active notebook: the one selected in session, else the user's first existing
-# notebook, else None until the first upload lazily creates one.
 if "active_nb" not in st.session_state:
     st.session_state.active_nb = _current_notebook_id()
 NOTEBOOK_ID = st.session_state.active_nb
 
-# Per-notebook chat history (N4): load once per notebook switch.
 if st.session_state.get("_loaded_nb") != NOTEBOOK_ID:
     st.session_state.active_thread = str(uuid.uuid4())
     st.session_state.chat = []
@@ -343,12 +553,27 @@ router = make_router(
 )
 
 
-def _sources():
-    """The user's documents for THIS notebook, from Supabase (not the index).
+def _translate_output(text: str, lang: str) -> str:
+    """Translate an AI-generated English answer/summary into ``lang``."""
+    raw = (text or "").strip()
+    if not raw or not lang or lang == "English":
+        return text
+    if raw.lower().startswith("this isn't covered"):
+        return raw
+    if lang == "中文 (Chinese)":
+        from tools.translate import translate_to_chinese
+        tr = translate_to_chinese(raw, client=client)
+        return tr.get("translation") or raw
+    tr = client.chat(
+        f"Translate the following study answer accurately into {lang}. "
+        "Keep all bracket citations like [1], [2] and formatting intact. "
+        "Output only the translation.",
+        raw,
+    )
+    return tr or raw
 
-    Returns a list of dicts filtered by owner_id + notebook_id. Fields include
-    id, name, source_type, page_count, created_at.
-    """
+
+def _sources():
     try:
         rows = data.list_sources(OWNER_ID, NOTEBOOK_ID)
         return [{"id": r["id"], "name": r.get("name", "?"),
@@ -361,7 +586,6 @@ def _sources():
 
 @st.cache_data(show_spinner=False)
 def _source_pdf_bytes(owner_id, source_id):
-    """Fetch a source's original PDF bytes from private storage (cached)."""
     try:
         row = data.get_source(owner_id, source_id)
         if not row or not row.get("file_path"):
@@ -372,12 +596,11 @@ def _source_pdf_bytes(owner_id, source_id):
 
 
 def _render_preview(source_id):
-    """Source preview (S3): page thumbnails + a single-page viewer."""
     import preview as pv
 
     row = data.get_source(OWNER_ID, source_id)
     name = row.get("name", "document") if row else "document"
-    st.markdown(f"**Preview — {_pretty(name)}**")
+    st.markdown(f"**{_tr('preview_btn')} — {_pretty(name)}**")
     if not pv.available():
         st.caption("Page preview needs PyMuPDF (pip install pymupdf).")
         return
@@ -403,7 +626,6 @@ def _render_preview(source_id):
 
 
 def _page_int(value):
-    """A 1-based int page, or None if not a usable page number."""
     try:
         n = int(float(value))
         return n if n >= 1 else None
@@ -412,7 +634,6 @@ def _page_int(value):
 
 
 def _fmt_page(value) -> str:
-    """Format a page as a plain integer string ('35', never '35.0' or 'p.35.0')."""
     try:
         return str(int(float(value)))
     except (TypeError, ValueError):
@@ -420,7 +641,6 @@ def _fmt_page(value) -> str:
 
 
 def _cite_label(c):
-    """Chip label '[n] p.<page> · <file>' + full tooltip with extract."""
     rank = c.get("rank")
     pg = _page_int(c.get("page"))
     pstr = f"p.{pg}" if pg else "p.?"
@@ -434,7 +654,6 @@ def _cite_label(c):
 
 
 def _render_citation_viewer(cit):
-    """Citation viewer (C3): open the cited page with the extract highlighted."""
     import preview as pv
 
     sid, extract = cit.get("source_id"), cit.get("text", "")
@@ -467,7 +686,6 @@ def _name_for(source_id: str, srcs=None) -> str:
 
 
 def _pretty(name: str) -> str:
-    """Human-friendly title from a filename."""
     base = name.rsplit(".", 1)[0]
     return base.replace("_", " ")
 
@@ -480,10 +698,6 @@ def _citations_html(cits) -> str:
 
 
 def _title_lines(pages) -> list:
-    """First short line of each page — titles for the fallback topic extractor.
-
-    Skips document/classification boilerplate so headers aren't offered as topics.
-    """
     from rag.suggestions import _is_boilerplate
 
     lines = []
@@ -496,16 +710,9 @@ def _title_lines(pages) -> list:
 
 
 def _cache_topics_once(source_id: str, pages) -> None:
-    """Extract + cache a document's topics once (model call, silent fallback).
-
-    Keyed by source_id (stable; survives rename). The sample is taken from BODY
-    pages (not just the first), and topics are verified against the document's
-    own text so chips describe lesson content, not metadata.
-    """
     if topics_cache.has(source_id):
         return
     titles = _title_lines(pages)
-    # Sample body pages: skip the first (title/cover) page when there are more.
     body = pages[1:] if len(pages) > 1 else pages
     sample = "\n".join((p.text or "")[:400] for p in body[:8])
     full_text = "\n".join(p.text or "" for p in pages)
@@ -518,19 +725,16 @@ def _cache_topics_once(source_id: str, pages) -> None:
 
 
 def _scope_topics(selected_ids: list, all_ids: list) -> list:
-    """Topics for the current selection ([] selection = all docs in scope)."""
     ids = selected_ids if selected_ids else list(all_ids)
     return topics_cache.topics_for(ids)
 
 
 def _ensure_topics_for_scope(ids: list) -> list:
-    """Return cached topics for `ids`; if empty (e.g., after a cloud restart),
-    download the PDF bytes from Supabase once and extract + cache them."""
     topics = topics_cache.topics_for(ids)
     if topics or not ids:
         return topics
 
-    for sid in ids[:2]:  # check up to 2 docs so initial load stays fast
+    for sid in ids[:2]:
         try:
             pdf_bytes = _source_pdf_bytes(OWNER_ID, sid)
             if not pdf_bytes:
@@ -555,24 +759,17 @@ def _ensure_topics_for_scope(ids: list) -> list:
 
 @st.dialog("Source page")
 def _notes_citation_dialog():
-    """Module-level dialog for notes citation viewer.
-
-    Title is static ("Source page"); content is driven by notes_dialog_cit in
-    session state. Must be defined at module level for Streamlit to register it
-    correctly across reruns.
-    """
     cit = st.session_state.get("notes_dialog_cit")
     if not cit:
         st.write("No citation selected.")
         return
     _render_citation_viewer(cit)
-    if st.button("Close", key="ndlg_close", use_container_width=True):
+    if st.button(_tr("close_btn"), key="ndlg_close", use_container_width=True):
         st.session_state.notes_dialog_cit = None
         st.rerun()
 
 
 def _chat_to_markdown(messages: list, nb_name: str = "Chat") -> str:
-    """Export chat history as a Markdown string with SGT timestamps."""
     from datetime import datetime, timezone, timedelta
     try:
         from zoneinfo import ZoneInfo
@@ -597,14 +794,14 @@ def _chat_to_markdown(messages: list, nb_name: str = "Chat") -> str:
 # ===========================================================================
 with st.sidebar:
     st.markdown(
-        "<div class='sm-brand'><div class='sm-logo'>🎓</div>"
-        "<div><div class='sm-brand-name'>StudyMate</div>"
-        "<div class='sm-brand-tag'>AI Lecture Assistant</div></div></div>",
+        f"<div class='sm-brand'><div class='sm-logo'>🎓</div>"
+        f"<div><div class='sm-brand-name'>StudyMate</div>"
+        f"<div class='sm-brand-tag'>{_tr('brand_tag')}</div></div></div>",
         unsafe_allow_html=True,
     )
     st.write("")
 
-    if st.button("✦  New chat", use_container_width=True, type="primary"):
+    if st.button(_tr("new_chat"), use_container_width=True, type="primary"):
         st.session_state.active_thread = str(uuid.uuid4())
         st.session_state.chat = []
         st.session_state.last_answer = ""
@@ -612,15 +809,14 @@ with st.sidebar:
         st.session_state.notes_dialog_cit = None
         st.rerun()
 
-    # -- Chat History viewer (one entry per chat thread) -------------------
-    # -- Chat History viewer (one entry per chat thread) -------------------
-    with st.expander("🕘 Chat History", expanded=False):
+    # -- Chat History viewer (one entry per chat thread + rename) ----------
+    with st.expander(_tr("chat_history"), expanded=False):
         try:
             _threads = data.list_threads(OWNER_ID, NOTEBOOK_ID) if NOTEBOOK_ID else []
         except Exception:
             _threads = []
         if not _threads:
-            st.caption("No saved chats in this notebook yet.")
+            st.caption(_tr("no_saved_chats"))
         else:
             with st.container(height=260):
                 for _t in _threads:
@@ -644,37 +840,38 @@ with st.sidebar:
             if _cur_thread:
                 with st.form(f"rename_thread_form_{_cur_tid}", clear_on_submit=True):
                     _new_title = st.text_input(
-                        "Rename current chat",
+                        _tr("rename_chat_btn"),
                         value="",
-                        placeholder="New chat title…",
+                        placeholder=_tr("rename_chat_ph"),
                         label_visibility="collapsed",
                     )
-                    if st.form_submit_button("Rename current chat", use_container_width=True):
+                    if st.form_submit_button(_tr("rename_chat_btn"), use_container_width=True):
                         if _new_title.strip():
                             try:
                                 data.rename_thread(OWNER_ID, NOTEBOOK_ID, _cur_tid, _new_title.strip())
-                                st.toast("Chat renamed", icon="✏️")
+                                st.toast(_tr("chat_renamed"), icon="✏️")
                                 st.rerun()
                             except Exception as e:
                                 st.error(f"Could not rename chat: {getattr(e, 'user_message', 'try again')}")
                         else:
-                            st.error("Enter a title first.")
+                            st.error(_tr("rename_chat_err"))
 
-    # -- Language setting --------------------------------------------------
+    # -- Language setting (translates UI + AI responses) -------------------
     _LANG_OPTIONS = [
         "English",
         "中文 (Chinese)",
         "Bahasa Melayu",
-        "தமிழ் (Tamil)",
-        "日本語 (Japanese)",
     ]
-    st.session_state.language = st.selectbox(
-        "🌐 Language",
+    _cur_lang = st.session_state.get("language", "English")
+    _picked_lang = st.selectbox(
+        _tr("language_label"),
         _LANG_OPTIONS,
-        index=_LANG_OPTIONS.index(st.session_state.get("language", "English"))
-        if st.session_state.get("language", "English") in _LANG_OPTIONS else 0,
-        help="Sets the language for AI answers.",
+        index=_LANG_OPTIONS.index(_cur_lang) if _cur_lang in _LANG_OPTIONS else 0,
+        help=_tr("language_help"),
     )
+    if _picked_lang != _cur_lang:
+        st.session_state.language = _picked_lang
+        st.rerun()
 
     # Download + Clear chat actions (scoped to current notebook).
     _chat_msgs = st.session_state.get("chat", [])
@@ -688,16 +885,15 @@ with st.sidebar:
             _nb_name_for_export = "Chat"
         _dl_md = _chat_to_markdown(_chat_msgs, _nb_name_for_export)
         st.download_button(
-            "⬇ Download chat", data=_dl_md.encode("utf-8"),
+            _tr("download_chat"), data=_dl_md.encode("utf-8"),
             file_name="studymate_chat.md", mime="text/markdown",
             use_container_width=True)
-        if st.button("🗑 Clear chat", use_container_width=True):
+        if st.button(_tr("clear_chat"), use_container_width=True):
             st.session_state["_confirm_clear_chat"] = True
         if st.session_state.get("_confirm_clear_chat"):
-            st.warning("Clear this notebook's chat history from the screen? "
-                       "(Saved messages in Supabase are kept.)")
+            st.warning(_tr("clear_chat_warn"))
             _cc = st.columns(2)
-            if _cc[0].button("Clear", key="clear_chat_yes", type="primary",
+            if _cc[0].button(_tr("clear_btn"), key="clear_chat_yes", type="primary",
                              use_container_width=True):
                 _nb_to_clear = st.session_state.get("active_nb")
                 if _nb_to_clear:
@@ -709,13 +905,13 @@ with st.sidebar:
                 st.session_state.last_answer = ""
                 st.session_state.pop("_confirm_clear_chat", None)
                 st.rerun()
-            if _cc[1].button("Cancel", key="clear_chat_no",
+            if _cc[1].button(_tr("cancel_btn"), key="clear_chat_no",
                              use_container_width=True):
                 st.session_state.pop("_confirm_clear_chat", None)
                 st.rerun()
 
     # -- Notebooks (N1/N2): pick, create, rename, delete -------------------
-    st.markdown("<div class='sm-h2' style='margin-top:14px'>📓 Notebooks</div>",
+    st.markdown(f"<div class='sm-h2' style='margin-top:14px'>{_tr('notebooks_h')}</div>",
                 unsafe_allow_html=True)
     try:
         _nbs = data.list_notebooks(OWNER_ID)
@@ -735,26 +931,24 @@ with st.sidebar:
 
         picked = st.selectbox("Notebook", options=_nb_ids, index=_nb_ids.index(_cur),
                               format_func=_nb_label, label_visibility="collapsed")
-        # Show last-opened time as a caption (formatted SGT, not raw ISO).
         _picked_nb = next((x for x in _nbs if x["id"] == picked), {})
         _opened = _picked_nb.get("opened_at") or ""
         if _opened:
-            st.caption(f"Last opened: {format_sgt(_opened)}")
+            st.caption(f"{_tr('last_opened')}: {format_sgt(_opened)}")
         if picked != st.session_state.active_nb:
             st.session_state.active_nb = picked
             st.rerun()
 
-        _cur_nb = next((x for x in _nbs if x["id"] == picked), {})
         st.session_state.setdefault("nb_rename_key", 0)
-        with st.expander("Rename / delete this notebook",
+        with st.expander(_tr("rename_del_nb"),
                          expanded=not st.session_state.get("nb_edit_done", False)):
             with st.form(f"nb_rename_form_{picked}_{st.session_state.nb_rename_key}"):
                 new_name = st.text_input(
                     "Name", value="",
-                    placeholder="Notebook name",
+                    placeholder=_tr("nb_name_ph"),
                     key=f"nb_rename_{picked}_{st.session_state.nb_rename_key}")
-                st.caption("Press Enter to save")
-                save_name = st.form_submit_button("Save name", use_container_width=True)
+                st.caption(_tr("press_enter_save"))
+                save_name = st.form_submit_button(_tr("save_name"), use_container_width=True)
             if save_name:
                 if not new_name.strip():
                     st.error("Enter a new name.")
@@ -767,7 +961,7 @@ with st.sidebar:
                     except Exception as e:
                         st.error(f"Could not rename: {getattr(e, 'user_message', 'try again')}")
                     st.rerun()
-            if st.button("Delete", type="primary", use_container_width=True):
+            if st.button(_tr("delete_btn"), type="primary", use_container_width=True):
                 st.session_state.confirm_delete_nb = picked
                 st.rerun()
 
@@ -776,7 +970,7 @@ with st.sidebar:
             st.warning("Delete this notebook and ALL its sources, files, vectors "
                        "and chat history? This cannot be undone.")
             dc = st.columns(2)
-            if dc[0].button("Delete everything", key="nb_del_yes",
+            if dc[0].button(_tr("delete_all"), key="nb_del_yes",
                             type="primary", use_container_width=True):
                 try:
                     data.delete_notebook(OWNER_ID, picked)
@@ -785,21 +979,20 @@ with st.sidebar:
                     st.session_state.active_nb = None
                     st.session_state.pop("_loaded_nb", None)
                 st.rerun()
-            if dc[1].button("Cancel", key="nb_del_no", use_container_width=True):
+            if dc[1].button(_tr("cancel_btn"), key="nb_del_no", use_container_width=True):
                 st.session_state.confirm_delete_nb = None
                 st.rerun()
     else:
-        st.caption("No notebooks yet — upload a PDF to create your first one.")
+        st.caption(_tr("no_nbs"))
 
-    # Clear the one-shot "collapse after save" flag once consumed.
     if st.session_state.get("nb_edit_done"):
         st.session_state.nb_edit_done = False
 
-    with st.expander("➕ New notebook"):
+    with st.expander(_tr("new_nb")):
         with st.form("new_nb_form", clear_on_submit=True):
-            nb_name = st.text_input("Notebook name", placeholder="Notebook name")
-            st.caption("Press Enter to create")
-            if st.form_submit_button("Create", use_container_width=True,
+            nb_name = st.text_input(_tr("nb_name_ph"), placeholder=_tr("nb_name_ph"))
+            st.caption(_tr("press_enter_create"))
+            if st.form_submit_button(_tr("create_btn"), use_container_width=True,
                                      type="primary") and nb_name.strip():
                 qc = quotas.check_new_notebook(len(_nbs))
                 if not qc.ok:
@@ -814,16 +1007,15 @@ with st.sidebar:
                         st.error("Could not create notebook: "
                                  f"{getattr(e, 'user_message', 'try again')}")
 
-    st.markdown("<div class='sm-h2' style='margin-top:14px'>📚 Your Library</div>",
+    st.markdown(f"<div class='sm-h2' style='margin-top:14px'>{_tr('library_h')}</div>",
                 unsafe_allow_html=True)
-    srcs = _sources()  # [{id, name, source_type, page_count, created_at}]
-    # Sort newest first by created_at.
+    srcs = _sources()
     srcs_sorted = sorted(srcs, key=lambda s: s.get("created_at") or "", reverse=True)
-    query = st.text_input("Search materials", placeholder="Search materials…",
+    query = st.text_input("Search materials", placeholder=_tr("search_ph"),
                           label_visibility="collapsed")
     shown = ([s for s in srcs_sorted if query.lower() in s["name"].lower()]
              if query else srcs_sorted)
-    st.caption(f"{len(shown)} of {len(srcs)} documents")
+    st.caption(_tr("docs_count", shown=len(shown), total=len(srcs)))
     _preview_open = st.session_state.get("preview_source")
 
     with st.container(height=config.LIBRARY_HEIGHT):
@@ -844,41 +1036,36 @@ with st.sidebar:
                 unsafe_allow_html=True,
             )
             btn_col1, btn_col2 = st.columns(2)
-            if btn_col1.button("Preview", key=f"pv_{s['id']}", use_container_width=True):
+            if btn_col1.button(_tr("preview_btn"), key=f"pv_{s['id']}", use_container_width=True):
                 st.session_state.preview_source = (
                     None if _preview_open == s["id"] else s["id"])
                 st.rerun()
-            if btn_col2.button("Delete", key=f"del_{s['id']}", use_container_width=True):
+            if btn_col2.button(_tr("delete_btn"), key=f"del_{s['id']}", use_container_width=True):
                 st.session_state.confirm_delete = s["id"]
                 st.rerun()
 
-    # Confirmation step before actually deleting a document.
     pending = st.session_state.get("confirm_delete")
     _pending_name = _name_for(pending, srcs) if pending else ""
     if pending and any(s["id"] == pending for s in srcs):
         st.warning(f"Remove “{_pretty(_pending_name)}” from your library? "
                    "Its file, text and vectors will be deleted.")
         cc = st.columns(2)
-        if cc[0].button("Delete", key="confirm_del_yes",
+        if cc[0].button(_tr("delete_btn"), key="confirm_del_yes",
                         type="primary", use_container_width=True):
-            # data_store deletes the Supabase row + bucket file + vectors
-            # (via the injected store.py) — all owner/notebook scoped.
             ok = data.delete_source(OWNER_ID, pending)
             topics_cache.delete(pending)
             st.session_state.confirm_delete = None
             st.toast(f"Removed {_pretty(_pending_name)}" if ok
-                     else "Could not remove that document.", icon="\U0001f5d1\ufe0f")
+                     else "Could not remove that document.", icon="🗑️")
             st.rerun()
-        if cc[1].button("Cancel", key="confirm_del_no", use_container_width=True):
+        if cc[1].button(_tr("cancel_btn"), key="confirm_del_no", use_container_width=True):
             st.session_state.confirm_delete = None
             st.rerun()
 
-    st.markdown("<div class='sm-h2' style='margin-top:12px'>⬆️ Add material</div>",
+    st.markdown(f"<div class='sm-h2' style='margin-top:12px'>{_tr('add_mat_h')}</div>",
                 unsafe_allow_html=True)
-    # A counter in the key lets us RESET the uploader (clears the file name +
-    # the Add button) by bumping it and rerunning.
     st.session_state.setdefault("uploader_key", 0)
-    up = st.file_uploader("Upload a PDF", type=["pdf"],
+    up = st.file_uploader(_tr("upload_pdf"), type=["pdf"],
                           key=f"uploader_{st.session_state.uploader_key}",
                           label_visibility="collapsed")
     if up is not None:
@@ -886,7 +1073,7 @@ with st.sidebar:
                      use_container_width=True, type="primary"):
             bar = st.progress(0.0, text=f"Reading {up.name}…")
             file_bytes = up.getvalue()
-            nb_id = _ensure_notebook()  # lazy default notebook on first upload
+            nb_id = _ensure_notebook()
             tmp = os.path.join(_ROOT, "uploads")
             os.makedirs(tmp, exist_ok=True)
             path = os.path.join(tmp, up.name)
@@ -896,7 +1083,7 @@ with st.sidebar:
                 pages = load_pdf(path)
             finally:
                 try:
-                    os.remove(path)  # don't keep lesson content on disk
+                    os.remove(path)
                 except OSError:
                     pass
             bar.progress(0.25, text=f"Indexing {len(pages)} page(s)…")
@@ -913,42 +1100,39 @@ with st.sidebar:
             bar.progress(1.0, text="Done")
             bar.empty()
             if not res.ok:
-                st.error(res.error)  # keep the file selected so they can retry
+                st.error(res.error)
             elif res.duplicate:
                 st.info(f"“{up.name}” is already in your library.")
-                st.session_state.uploader_key += 1  # reset the box
+                st.session_state.uploader_key += 1
                 st.rerun()
             else:
                 _cache_topics_once(res.source["id"], pages)
                 st.toast(f"Added {res.chunks_added} chunks from {up.name}", icon="✅")
-                st.session_state.uploader_key += 1  # reset the box
+                st.session_state.uploader_key += 1
                 st.rerun()
 
-    # Subtle status — small dots, not loud badges. Counts come from Supabase
-    # (sources table), scoped to this owner + notebook — NOT the vector store.
-    st.markdown("<div class='sm-h2' style='margin-top:14px'>Status</div>",
+    st.markdown(f"<div class='sm-h2' style='margin-top:14px'>{_tr('status_h')}</div>",
                 unsafe_allow_html=True)
     ai_available = bool(getattr(client, "available", lambda: False)())
     ai_reason = "" if ai_available else getattr(client, "reason_unavailable",
                                                 lambda: "unavailable")()
     doc_count = len(_sources())
     ai_dot = "ok" if ai_available else "warn"
-    ai_txt = "AI online" if ai_available else f"Offline — {ai_reason}"
+    ai_txt = _tr("ai_online") if ai_available else f"Offline — {ai_reason}"
     vis_ok = ai_available and bool(config.VISION_MODEL)
     st.markdown(
         f"<div class='sm-status'><span class='dot {ai_dot}'></span>{ai_txt}</div>"
         f"<div class='sm-status'><span class='dot ok'></span>"
-        f"{doc_count} documents in this notebook</div>"
+        f"{_tr('docs_in_nb', n=doc_count)}</div>"
         f"<div class='sm-status'><span class='dot {'ok' if vis_ok else 'warn'}'></span>"
-        f"Vision {'ready' if vis_ok else 'unavailable'}</div>",
+        f"{_tr('vision_ready') if vis_ok else _tr('vision_unavail')}</div>",
         unsafe_allow_html=True,
     )
     st.divider()
-    st.session_state.show_tools = st.toggle("Show study tools",
+    st.session_state.show_tools = st.toggle(_tr("show_tools"),
                                             value=st.session_state.show_tools)
 
-    # Account (PRD 6.1 A4, 6.8 D2) + quota summary (N3).
-    st.markdown("<div class='sm-h2' style='margin-top:14px'>👤 Account</div>",
+    st.markdown(f"<div class='sm-h2' style='margin-top:14px'>{_tr('account_h')}</div>",
                 unsafe_allow_html=True)
     try:
         nb_count = len(data.list_notebooks(OWNER_ID))
@@ -958,15 +1142,15 @@ with st.sidebar:
         st.caption("Account storage unavailable right now.")
     email = auth.current_email()
     if email:
-        st.caption(f"Signed in as {email}")
+        st.caption(_tr("signed_in_as", email=email))
     if auth.auth_enabled():
-        if st.button("Sign out", use_container_width=True):
+        if st.button(_tr("sign_out"), use_container_width=True):
             st.logout()
-        with st.expander("Delete my account"):
+        with st.expander(_tr("delete_acct")):
             st.caption("Permanently removes your notebooks, files, vectors, "
                        "chats and records. This cannot be undone.")
             if st.text_input("Type DELETE to confirm", key="del_acct") == "DELETE":
-                if st.button("Delete everything", type="primary",
+                if st.button(_tr("delete_all"), type="primary",
                              use_container_width=True):
                     try:
                         data.delete_account(OWNER_ID)
@@ -979,7 +1163,6 @@ with st.sidebar:
 # Shared render helpers
 # ===========================================================================
 def _save_message(role: str, content: str, citations=None) -> None:
-    """Persist a chat message to the active notebook + thread. Best-effort."""
     nb = st.session_state.get("active_nb")
     if not nb:
         return
@@ -1003,7 +1186,6 @@ def _append(role: str, content: str, *, citations=None, cited_sources=None,
 
 
 def append_result(result: dict) -> None:
-    """Append a router result to chat state + save it to the notebook."""
     kind = result.get("kind")
     if kind == "answer":
         text = result.get("answer", "")
@@ -1040,22 +1222,19 @@ def process_prompt(prompt: str) -> None:
     _append("user", prompt)
     if _GREETING_RE.match(prompt):
         low = prompt.strip().lower()
-        if low.startswith(("thank", "thx")):
-            reply = "You're welcome! Let me know if you want to explore anything else in your notes or try a quick quiz."
-        else:
-            reply = (
-                "Hey there! 👋 I'm StudyMate, ready to help you revise. "
-                "Ask me anything about your uploaded notes, or try **\"summarize …\"**, "
-                "**\"quiz me on …\"**, or **\"translate …\"**."
-            )
+        reply = _tr("thanks") if low.startswith(("thank", "thx")) else _tr("greeting")
         _append("assistant", reply)
         return
     try:
         lang = st.session_state.get("language", "English")
-        run_prompt = f"{prompt} (Answer in {lang}.)" if lang and lang != "English" else prompt
-        with st.spinner("Searching your sources…"):
-            out = router.run(run_prompt)
-        append_result(out.get("result") or {})
+        with st.spinner(_tr("searching")):
+            out = router.run(prompt)
+        result = out.get("result") or {}
+        if lang and lang != "English" and result.get("kind") in ("answer", "summary"):
+            key = "answer" if result.get("kind") == "answer" else "summary"
+            with st.spinner(_tr("translating", lang=lang)):
+                result[key] = _translate_output(result.get(key, ""), lang)
+        append_result(result)
     except Exception as e:
         print("CHAT ERROR:", repr(e))
         import traceback
@@ -1073,17 +1252,14 @@ else:
     col_tools = None
 
 with col_chat:
-    st.markdown("<div class='sm-h1'>Study Assistant</div>", unsafe_allow_html=True)
-    st.markdown("<div class='sm-muted'>Answers are grounded in your uploaded "
-                "material, with sources cited.</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='sm-h1'>{_tr('main_h1')}</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='sm-muted'>{_tr('main_sub')}</div>", unsafe_allow_html=True)
     st.write("")
 
-    # Welcome / empty state.
     if not st.session_state.chat:
         st.markdown(
-            "<div class='sm-hero'><div class='big'>👋 Ask your sources anything</div>"
-            "<div class='sub'>Grounded in your uploaded material · summaries · "
-            "quizzes · translation · handwritten-notes checking</div></div>",
+            f"<div class='sm-hero'><div class='big'>{_tr('hero_big')}</div>"
+            f"<div class='sub'>{_tr('hero_sub')}</div></div>",
             unsafe_allow_html=True,
         )
         _all_ids = [s["id"] for s in _sources()]
@@ -1091,14 +1267,14 @@ with col_chat:
         _chip_topics = _ensure_topics_for_scope(_target_ids)
         _chips = suggest_prompts(_chip_topics, limit=4)
         if _chips:
-            st.caption("Try one of these:")
+            st.caption(_tr("try_one"))
             sc = st.columns(2)
             for i, s in enumerate(_chips):
                 if sc[i % 2].button(s, use_container_width=True, key=f"sugg{i}"):
                     st.session_state.pending_prompt = s
                     st.rerun()
         else:
-            st.caption("📄 Upload a PDF to get started.")
+            st.caption(_tr("upload_hint"))
 
     if st.session_state.pending_prompt:
         p = st.session_state.pending_prompt
@@ -1115,7 +1291,7 @@ with col_chat:
                     st.markdown(msg["content"])
                     cited = msg.get("cited_sources")
                     if cited:
-                        st.caption("Sources")
+                        st.caption(_tr("sources_label"))
                         ccols = st.columns(min(3, len(cited)))
                         for ci, c in enumerate(cited):
                             label, tip = _cite_label(c)
@@ -1137,18 +1313,17 @@ with col_chat:
         default=[sid for sid in st.session_state.get("scope_sources", [])
                  if sid in id_to_name],
         format_func=lambda sid: _pretty(id_to_name.get(sid, "?")),
-        placeholder="All documents",
+        placeholder=_tr("all_docs"),
         label_visibility="collapsed",
     )
     st.session_state.scope_sources = scope
-    answering_from = ("all documents" if not scope
+    answering_from = (_tr("all_docs") if not scope
                       else ", ".join(_pretty(id_to_name.get(sid, "?")) for sid in scope))
     st.markdown(f"<div class='sm-muted' style='margin:2px 2px 8px'>"
-                f"📎 <b>Answering from:</b> {answering_from}</div>",
+                f"📎 <b>{_tr('answering_from')}</b> {answering_from}</div>",
                 unsafe_allow_html=True)
 
-    incoming = st.chat_input("Ask about your sources, or try 'summarize …', "
-                             "'quiz me on …', 'translate …'")
+    incoming = st.chat_input(_tr("chat_input_ph"))
     if incoming:
         process_prompt(incoming)
         st.rerun()
@@ -1156,15 +1331,15 @@ with col_chat:
     if st.session_state.get("view_citation"):
         hdr = st.columns([0.75, 0.25])
         hdr[0].markdown("**📎 Citation**")
-        if hdr[1].button("Close", key="close_cite_top", use_container_width=True):
+        if hdr[1].button(_tr("close_btn"), key="close_cite_top", use_container_width=True):
             st.session_state.pop("view_citation", None)
             st.rerun()
         with st.container(height=500, border=True):
             _render_citation_viewer(st.session_state["view_citation"])
     elif st.session_state.get("preview_source"):
         hdr = st.columns([0.7, 0.3])
-        hdr[0].markdown("**👁 Preview**")
-        if hdr[1].button("Close preview", key="close_preview",
+        hdr[0].markdown(f"**👁 {_tr('preview_btn')}**")
+        if hdr[1].button(_tr("close_preview"), key="close_preview",
                          use_container_width=True):
             st.session_state.preview_source = None
             st.rerun()
@@ -1177,49 +1352,50 @@ with col_chat:
 # ===========================================================================
 if col_tools is not None:
     with col_tools:
-        st.markdown("<div class='sm-h2'>🛠️ Study Tools</div>", unsafe_allow_html=True)
-        st.markdown("<div class='sm-muted'>Generate study aids from your "
-                    "sources.</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='sm-h2'>{_tr('tools_h')}</div>", unsafe_allow_html=True)
+        st.markdown(f"<div class='sm-muted'>{_tr('tools_sub')}</div>", unsafe_allow_html=True)
         st.write("")
         _tool_topics = _scope_topics(
             st.session_state.get("scope_sources", []),
             [s["id"] for s in _sources()])
-        _ph = f"e.g. {_tool_topics[0]}" if _tool_topics else "Enter a topic"
+        _ph = f"e.g. {_tool_topics[0]}" if _tool_topics else _tr("enter_topic")
         with st.container(height=config.TOOLS_HEIGHT, key="tools_panel"):
-            t_sum, t_quiz, t_trans, t_notes = st.tabs(
-                ["📝 Summary", "❓ Quiz", "🌐 Translate", "✍️ Notes"])
+            t_sum, t_quiz, t_notes = st.tabs(
+                [_tr("tab_sum"), _tr("tab_quiz"), _tr("tab_notes")])
 
             # Summary ----------------------------------------------------------
             with t_sum:
-                st.markdown("<div class='sm-tool-head'>Topic summary</div>"
-                            "<div class='sm-tool-desc'>A concise, cited revision summary.</div>",
+                st.markdown(f"<div class='sm-tool-head'>{_tr('sum_head')}</div>"
+                            f"<div class='sm-tool-desc'>{_tr('sum_desc')}</div>",
                             unsafe_allow_html=True)
                 with st.form("sum_form", clear_on_submit=False):
                     topic = st.text_input("Topic", key="sum_topic",
                                           placeholder=_ph,
                                           label_visibility="collapsed")
-                    st.caption("Press Enter to summarize")
-                    sum_go = st.form_submit_button("Generate summary",
+                    st.caption(_tr("sum_enter"))
+                    sum_go = st.form_submit_button(_tr("sum_btn"),
                                                    use_container_width=True, type="primary")
                 if sum_go and topic:
+                    lang = st.session_state.get("language", "English")
                     with st.spinner("Summarizing…"):
                         out = router.run(f"summarize {topic}")["result"]
-                    st.markdown(f"<div class='sm-card'>{out.get('summary','')}</div>",
+                    sum_text = _translate_output(out.get("summary", ""), lang)
+                    st.markdown(f"<div class='sm-card'>{sum_text}</div>",
                                 unsafe_allow_html=True)
                     if out.get("citations"):
                         st.markdown(_citations_html(out.get("citations")), unsafe_allow_html=True)
 
             # Quiz -------------------------------------------------------------
             with t_quiz:
-                st.markdown("<div class='sm-tool-head'>Practice quiz</div>"
-                            "<div class='sm-tool-desc'>Multiple-choice questions from your sources.</div>",
+                st.markdown(f"<div class='sm-tool-head'>{_tr('quiz_head')}</div>"
+                            f"<div class='sm-tool-desc'>{_tr('quiz_desc')}</div>",
                             unsafe_allow_html=True)
                 with st.form("quiz_form", clear_on_submit=False):
                     qtopic = st.text_input("Quiz topic", key="quiz_topic",
                                            placeholder=_ph,
                                            label_visibility="collapsed")
-                    st.caption("Press Enter to generate quiz")
-                    quiz_go = st.form_submit_button("Generate quiz",
+                    st.caption(_tr("quiz_enter"))
+                    quiz_go = st.form_submit_button(_tr("quiz_btn"),
                                                     use_container_width=True, type="primary")
                 if quiz_go and qtopic:
                     with st.spinner("Writing questions…"):
@@ -1229,7 +1405,7 @@ if col_tools is not None:
                     st.session_state.quiz_questions = out.get("questions", [])
                 questions = st.session_state.quiz_questions
                 if not questions:
-                    st.caption("Generate a quiz to see interactive questions here.")
+                    st.caption(_tr("quiz_empty"))
                 for i, q in enumerate(questions):
                     st.markdown(f"**Q{i+1}. {q.question}**")
                     choice = st.radio("opts", q.options, key=f"q{i}", index=None,
@@ -1242,57 +1418,11 @@ if col_tools is not None:
                             st.error(f"✗ Answer: **{correct}**. {q.explanation}  _{clean_float_pages(q.citation)}_")
                     st.divider()
 
-            # Translation ------------------------------------------------------
-            with t_trans:
-                st.markdown("<div class='sm-tool-head'>Translate</div>"
-                            "<div class='sm-tool-desc'>Translate the latest answer or your own text.</div>",
-                            unsafe_allow_html=True)
-                _t_options = [
-                    "中文 (Chinese)",
-                    "English",
-                    "Bahasa Melayu",
-                    "தமிழ் (Tamil)",
-                    "日本語 (Japanese)",
-                ]
-                _t_default = st.session_state.get("language", "English")
-                if _t_default == "English":
-                    _t_default = "中文 (Chinese)"
-                target_lang = st.selectbox(
-                    "Translate to",
-                    _t_options,
-                    index=_t_options.index(_t_default) if _t_default in _t_options else 0,
-                    key="translate_target_lang",
-                )
-                default_text = st.session_state.get("last_answer", "")
-                with st.form("trans_form", clear_on_submit=False):
-                    to_translate = st.text_area("Text", value=default_text, key="trans_text",
-                                                height=150, label_visibility="collapsed")
-                    trans_go = st.form_submit_button(
-                        f"Translate to {target_lang}",
-                        use_container_width=True, type="primary"
-                    )
-                if trans_go and to_translate.strip():
-                    with st.spinner("Translating…"):
-                        if target_lang == "中文 (Chinese)":
-                            from tools.translate import translate_to_chinese
-                            res = translate_to_chinese(to_translate, client=client)
-                            out_txt = res.get("translation", "")
-                        else:
-                            out_txt = client.chat(
-                                f"Translate the following text accurately into {target_lang}. "
-                                "Preserve technical terms where helpful. Output only the translation.",
-                                to_translate,
-                            )
-                    st.markdown(f"<div class='sm-card'>{out_txt}</div>",
-                                unsafe_allow_html=True)
-                elif not default_text:
-                    st.caption("Ask a question first, or paste text to translate.")
-
             # Notes checker ----------------------------------------------------
             with t_notes:
-                st.markdown("<div class='sm-tool-head'>Handwritten notes checker</div>"
-                            "<div class='sm-tool-desc'>Transcribe your notes and check them "
-                            "against your sources.</div>", unsafe_allow_html=True)
+                st.markdown(f"<div class='sm-tool-head'>{_tr('notes_head')}</div>"
+                            f"<div class='sm-tool-desc'>{_tr('notes_desc')}</div>",
+                            unsafe_allow_html=True)
                 from vision import notes as _notes
                 st.session_state.setdefault("notes_transcript", "")
                 st.session_state.setdefault("notes_tx_conf", ("", ""))
@@ -1330,7 +1460,7 @@ if col_tools is not None:
                         "if the main service is unavailable",
                         key="notes_gemini_consent"))
 
-                if img is not None and st.button("1 · Transcribe", key="notes_tx_btn",
+                if img is not None and st.button(_tr("notes_btn_tx"), key="notes_tx_btn",
                                                  use_container_width=True, type="primary"):
                     data_bytes = img.getvalue()
                     img_hash = hashlib.sha256(data_bytes).hexdigest()
@@ -1474,11 +1604,11 @@ if col_tools is not None:
                         value=st.session_state.notes_transcript,
                         key="notes_edit", height=200)
                     check_go = st.form_submit_button(
-                        "2 · Check against selected sources",
+                        _tr("notes_btn_check"),
                         use_container_width=True, type="primary")
-                st.caption("Checked against: " + answering_from)
+                st.caption(f"{_tr('answering_from')} {answering_from}")
 
-                if st.button("💾 Save notes to this notebook", key="notes_save",
+                if st.button(_tr("notes_btn_save"), key="notes_save",
                              use_container_width=True):
                     if not edited.strip():
                         st.info("Nothing to save yet. Add your notes first.")
